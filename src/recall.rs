@@ -1,0 +1,127 @@
+//! Finding past decisions and other entries.
+
+use anyhow::Result;
+use rusqlite::params;
+
+use crate::store::{Related, Store};
+
+/// Words that say nothing about the subject of a question.
+const COMMON: &[&str] = &[
+    "a", "about", "an", "and", "any", "are", "as", "at", "be", "but", "by", "can", "could", "did",
+    "do", "does", "for", "from", "had", "has", "have", "how", "i", "if", "in", "is", "it", "its",
+    "not", "of", "on", "one", "or", "our", "should", "still", "that", "the", "their", "them",
+    "then", "there", "they", "this", "to", "us", "use", "using", "was", "we", "were", "what",
+    "when", "where", "which", "who", "why", "will", "with", "without", "would", "you",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Decisions,
+    Others,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Hit {
+    pub id: i64,
+    pub project: String,
+    pub at: String,
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    pub topic: Option<String>,
+    pub status: String,
+    pub status_note: Option<String>,
+    pub replaced_by: Option<(i64, String)>,
+}
+
+impl Store {
+    /// The best matches first. Searches all projects when `project` is absent.
+    pub fn recall(
+        &self,
+        project: Option<&str>,
+        query: &str,
+        scope: Scope,
+        limit: usize,
+    ) -> Result<Vec<Hit>> {
+        let Some(words) = match_any(query) else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.db.prepare(
+            "SELECT e.id, e.project, e.at, e.kind, e.title, e.body, e.topic, e.status,
+                    e.status_note, r.id, r.title
+             FROM entry_text t JOIN entry e ON e.id = t.rowid
+             LEFT JOIN entry r ON r.id = e.replaced_by
+             WHERE entry_text MATCH ?1 AND (?2 IS NULL OR e.project = ?2)
+               AND (e.kind = 'decision') = ?3
+             ORDER BY bm25(entry_text, 3.0, 1.0, 2.0), e.at DESC LIMIT ?4",
+        )?;
+        let hits = stmt
+            .query_map(
+                params![words, project, scope == Scope::Decisions, limit as i64],
+                |r| {
+                    Ok(Hit {
+                        id: r.get(0)?,
+                        project: r.get(1)?,
+                        at: r.get(2)?,
+                        kind: r.get(3)?,
+                        title: r.get(4)?,
+                        body: r.get(5)?,
+                        topic: r.get(6)?,
+                        status: r.get(7)?,
+                        status_note: r.get(8)?,
+                        replaced_by: r
+                            .get::<_, Option<i64>>(9)?
+                            .map(|id| Ok::<_, rusqlite::Error>((id, r.get(10)?)))
+                            .transpose()?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(hits)
+    }
+
+    /// Other decisions in force on the same subject as decision `id`.
+    pub fn related(&self, id: i64, limit: usize) -> Result<Vec<Related>> {
+        let (project, title, topic): (String, String, Option<String>) = self.db.query_row(
+            "SELECT project, title, topic FROM entry WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let words = match_any(&title).unwrap_or_else(|| "\"\"".into());
+        let mut stmt = self.db.prepare(
+            "SELECT id, title FROM entry
+             WHERE project = ?1 AND kind = 'decision' AND status = 'in force' AND id <> ?2
+               AND (topic = ?3 OR id IN (
+                   SELECT rowid FROM entry_text WHERE entry_text MATCH ?4 ORDER BY rank LIMIT 20))
+             ORDER BY coalesce(topic = ?3, 0) DESC, at DESC, id DESC LIMIT ?5",
+        )?;
+        let related = stmt
+            .query_map(params![project, id, topic, words, limit as i64], |r| {
+                Ok(Related {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(related)
+    }
+}
+
+/// Turns free text into a search for any of its words. Quoting each word means
+/// that nothing a person types is read as a search operator.
+fn match_any(text: &str) -> Option<String> {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let quote = |words: Vec<&String>| {
+        let quoted: Vec<_> = words.iter().map(|w| format!("\"{w}\"")).collect();
+        (!quoted.is_empty()).then(|| quoted.join(" OR "))
+    };
+    let telling = words
+        .iter()
+        .filter(|w| !COMMON.contains(&w.as_str()))
+        .collect();
+    quote(telling).or_else(|| quote(words.iter().collect()))
+}

@@ -1,0 +1,170 @@
+//! The events that make up a project's history.
+
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+
+/// What happened. Stored as JSON in the event log.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Event {
+    SessionStarted,
+    SessionEnded {
+        summary: String,
+    },
+    Commit {
+        title: String,
+    },
+    Decision {
+        title: String,
+        reason: String,
+        topic: Option<String>,
+        /// The earlier decision that this one replaces.
+        replaces: Option<i64>,
+    },
+    Note {
+        note_type: NoteType,
+        title: String,
+        body: String,
+        topic: Option<String>,
+    },
+    Correction {
+        target: i64,
+        change: Change,
+        reason: String,
+    },
+    /// The project got a new identity, such as its first git remote.
+    ProjectLinked {
+        from: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteType {
+    Finding,
+    Problem,
+    Question,
+}
+
+impl NoteType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Finding => "finding",
+            Self::Problem => "problem",
+            Self::Question => "question",
+        }
+    }
+}
+
+/// What a correction does to the event it targets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Change {
+    /// Replace the given fields and keep the others.
+    Amend {
+        title: Option<String>,
+        body: Option<String>,
+        topic: Option<String>,
+    },
+    /// The decision or note no longer applies, and nothing replaces it.
+    Withdraw,
+    /// The problem or question is settled.
+    Resolve,
+    /// A decision that is already recorded replaces this one.
+    ReplacedBy { by: i64 },
+}
+
+/// Where and when an event happened.
+#[derive(Debug, Clone, Default)]
+pub struct Context {
+    /// RFC 3339 time. The current time when absent.
+    pub at: Option<String>,
+    pub project: String,
+    pub session: Option<String>,
+    pub commit: Option<String>,
+    pub paths: Vec<String>,
+}
+
+impl Event {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::SessionStarted => "session_started",
+            Self::SessionEnded { .. } => "session_ended",
+            Self::Commit { .. } => "commit",
+            Self::Decision { .. } => "decision",
+            Self::Note { .. } => "note",
+            Self::Correction { .. } => "correction",
+            Self::ProjectLinked { .. } => "project_linked",
+        }
+    }
+
+    /// Checks that need no database.
+    pub(crate) fn validate(&self, ctx: &Context) -> Result<()> {
+        ensure!(!ctx.project.trim().is_empty(), "the project is empty");
+        match self {
+            Self::Decision { title, reason, .. } => {
+                ensure!(!title.trim().is_empty(), "a decision needs a title");
+                ensure!(!reason.trim().is_empty(), "a decision needs a reason");
+            }
+            Self::Note { title, .. } => {
+                ensure!(!title.trim().is_empty(), "a note needs a title");
+            }
+            Self::SessionStarted | Self::SessionEnded { .. } => {
+                ensure!(ctx.session.is_some(), "a session event needs a session id");
+            }
+            Self::Commit { .. } => {
+                ensure!(ctx.commit.is_some(), "a commit event needs a commit id");
+            }
+            Self::Correction {
+                change: Change::Amend { title, body, topic },
+                ..
+            } => {
+                ensure!(
+                    title.is_some() || body.is_some() || topic.is_some(),
+                    "the correction changes nothing"
+                );
+                ensure!(
+                    title.as_ref().is_none_or(|t| !t.trim().is_empty()),
+                    "the corrected title is empty"
+                );
+            }
+            Self::Correction { .. } | Self::ProjectLinked { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// Removes everything a person wrote, and keeps how events relate.
+    pub(crate) fn redact(&mut self) {
+        const GONE: &str = "[purged]";
+        match self {
+            Self::SessionStarted | Self::ProjectLinked { .. } => {}
+            Self::SessionEnded { summary } => *summary = GONE.into(),
+            Self::Commit { title } => *title = GONE.into(),
+            Self::Decision {
+                title,
+                reason,
+                topic,
+                ..
+            } => {
+                *title = GONE.into();
+                *reason = GONE.into();
+                *topic = None;
+            }
+            Self::Note {
+                title, body, topic, ..
+            } => {
+                *title = GONE.into();
+                *body = GONE.into();
+                *topic = None;
+            }
+            Self::Correction { change, reason, .. } => {
+                *reason = GONE.into();
+                if let Change::Amend { title, body, topic } = change {
+                    *title = title.as_ref().map(|_| GONE.into());
+                    *body = body.as_ref().map(|_| GONE.into());
+                    *topic = None;
+                }
+            }
+        }
+    }
+}
