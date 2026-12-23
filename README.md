@@ -28,6 +28,30 @@ aidb overview
 
 `aidb purge <id> --yes` removes the text of an event for good, for example a password. `aidb rebuild` works out the state again from the events.
 
+## Connect it to Claude Code
+
+Run this once in each project:
+
+```
+aidb init
+```
+
+It adds the following, and keeps everything else in those files:
+
+| File | What is added |
+|---|---|
+| `.claude/settings.json` | Hooks that show the overview when a session starts or is compacted, and record the session's end and new commits |
+| `.mcp.json` | The tools `record`, `correct`, `recall` and `overview` |
+| `CLAUDE.md` | A short instruction to use them |
+
+Start a new session and approve the `aidb` server when Claude Code asks. The first time Claude uses a tool, it asks for permission as for any other tool.
+
+The three files belong to the project, so commit them if you want worktrees and other checkouts to be connected too. They call `aidb` by name, so it must be on the PATH there.
+
+`aidb init --undo` takes it all out again. The recorded history stays.
+
+To install a newer version of aidb on Windows, first close your Claude Code sessions, because Windows can't replace a program that is running.
+
 ## Query it from outside
 
 `aidb path` prints where the database is. Set `AIDB_PATH` to keep it elsewhere. Any SQLite client can read these views:

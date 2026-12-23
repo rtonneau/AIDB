@@ -4,7 +4,7 @@
 
 **Design:** https://claude.ai/artifact/E16uAkvibEY8kAwCp2oLB2
 
-**This plan covers build steps 1 and 2 of the design.** Hooks, MCP tools and `init` (step 3) come later, after Spring's go-ahead.
+**This plan covers build steps 1 to 3 of the design.**
 
 ## Constraints
 
@@ -23,6 +23,10 @@
 | `src/project.rs` | Project identity and reading git |
 | `src/recall.rs` | Search |
 | `src/overview.rs` | One-page overview |
+| `src/report.rs` | Answers shared by the command line and the tools |
+| `src/hook.rs` | Session start and end |
+| `src/mcp.rs` | Tools for Claude |
+| `src/init.rs`, `src/guide.md` | Connecting a project to Claude Code |
 | `src/main.rs` | Command line |
 | `examples/trial.rs` | The test from the tool trial |
 
@@ -34,6 +38,7 @@
 - [x] 4. Overview and recall
 - [x] 5. Command line and outside queries
 - [x] 6. Trial at 50, 500 and 5,000 events
+- [x] 7. Hooks, tools and `init`, tried with the real Claude Code program
 
 ## Likely problems, each with a test
 

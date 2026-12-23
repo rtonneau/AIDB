@@ -100,8 +100,8 @@ impl Store {
 
     fn last_session(&self, project: &str, out: &mut String) -> Result<()> {
         let summary = self.lines(
-            "SELECT ended_at, summary FROM session
-             WHERE project = ?1 AND summary IS NOT NULL ORDER BY ended_at DESC LIMIT ?2",
+            "SELECT coalesce(ended_at, started_at) AS at, summary FROM session
+             WHERE project = ?1 AND summary IS NOT NULL ORDER BY at DESC LIMIT ?2",
             project,
             1,
             |r| {

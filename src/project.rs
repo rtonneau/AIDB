@@ -1,6 +1,6 @@
 //! Which project a folder belongs to, and what git knows about it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, Result, ensure};
@@ -45,6 +45,18 @@ impl Project {
         store.link_project(&self.path, &self.key)?;
         store.current_key(&self.key)
     }
+}
+
+/// Adds the commits that are not recorded yet. Returns the project's key and how many.
+pub fn sync(store: &mut Store, dir: &Path) -> Result<(String, usize)> {
+    let project = Project::find(dir)?.register(store)?;
+    let added = store.append_commits(&project, &commits(dir)?)?;
+    Ok((project, added))
+}
+
+/// The top folder of the checkout that `dir` is in, or `dir` itself outside a repo.
+pub fn top(dir: &Path) -> PathBuf {
+    git(dir, &["rev-parse", "--show-toplevel"]).map_or_else(|| dir.to_path_buf(), PathBuf::from)
 }
 
 /// The commit that is checked out, if any.

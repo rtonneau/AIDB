@@ -1,5 +1,8 @@
+use std::io::Write as _;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
 
 struct Cli {
     home: tempfile::TempDir,
@@ -33,15 +36,85 @@ impl Cli {
         self.git(&["commit", "-q", "--allow-empty", "-m", title]);
     }
 
-    fn run_in(&self, dir: &Path, args: &[&str]) -> (bool, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_aidb"))
+    fn command(&self, dir: &Path, args: &[&str]) -> Command {
+        let exe = Path::new(env!("CARGO_BIN_EXE_aidb"));
+        let mut path = vec![exe.parent().unwrap().to_path_buf()];
+        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let mut command = Command::new(exe);
+        command
             .args(args)
             .current_dir(dir)
             .env("AIDB_PATH", self.home.path().join("new folder/aidb.db"))
-            .output()
-            .unwrap();
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env_remove("CLAUDE_PROJECT_DIR");
+        command
+    }
+
+    fn run_in(&self, dir: &Path, args: &[&str]) -> (bool, String) {
+        let out = self.command(dir, args).output().unwrap();
         let text = [out.stdout, out.stderr].concat();
         (out.status.success(), String::from_utf8(text).unwrap())
+    }
+
+    /// Runs in the repo with text on standard input.
+    fn run_with(&self, args: &[&str], input: &str) -> (bool, String) {
+        let mut child = self
+            .command(self.repo.path(), args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Dropping the pipe closes it, which is how Claude Code stops a server.
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    }
+
+    fn hook(&self, event: &str, source: &str) -> String {
+        let input = json!({ "session_id": "s1", "cwd": self.repo.path(), "source": source });
+        let (ok, text) = self.run_with(&["hook", event], &input.to_string());
+        assert!(ok);
+        text
+    }
+
+    /// Calls tools one after the other, and returns each answer and whether it is an error.
+    fn tools(&self, calls: &[(&str, Value)]) -> Vec<(String, bool)> {
+        calls
+            .iter()
+            .map(|(name, arguments)| {
+                let version = "2025-06-18";
+                let info = json!({ "name": "test", "version": "1" });
+                let messages = [
+                    json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                        "protocolVersion": version, "capabilities": {}, "clientInfo": info } }),
+                    json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+                    json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                        "name": name, "arguments": arguments } }),
+                ];
+                let input = messages.map(|m| m.to_string() + "\n").concat();
+                let (_, out) = self.run_with(&["mcp"], &input);
+                let answer: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+                let result = &answer["result"];
+                let text = result["content"][0]["text"].as_str();
+                let text = text.unwrap_or_else(|| panic!("{answer}")).to_owned();
+                (text, result["isError"] == true)
+            })
+            .collect()
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.repo.path().join(name)).unwrap()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.repo.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
 
     fn run(&self, args: &[&str]) -> String {
@@ -141,4 +214,160 @@ fn purge_asks_for_confirmation() {
     assert!(cli.run(&["overview"]).contains("secret"));
     cli.run(&["purge", "1", "--yes"]);
     assert!(!cli.run(&["overview"]).contains("secret"));
+}
+
+#[test]
+fn a_session_is_recorded_from_start_to_end() {
+    let cli = Cli::new();
+    let start = cli.hook("session-start", "startup");
+    assert!(start.contains("First commit"), "{start}");
+    assert!(start.contains("Give this session id when you record: s1"));
+    let summary = json!({ "kind": "session_summary", "body": "Chose SQLite", "session": "s1" });
+    assert!(!cli.tools(&[("record", summary)])[0].1);
+    cli.commit("Work of this session");
+    assert_eq!(cli.hook("session-end", ""), "");
+    let next = cli.hook("session-start", "compact");
+    assert!(next.contains("Work of this session"));
+    assert!(
+        next.contains("Chose SQLite"),
+        "the end keeps the summary: {next}"
+    );
+    let db = rusqlite::Connection::open(cli.home.path().join("new folder/aidb.db")).unwrap();
+    let starts: i64 = db
+        .query_row(
+            "SELECT count(*) FROM event WHERE kind = 'session_started'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(starts, 1, "compacting is not a new session");
+}
+
+#[test]
+fn the_tools_record_correct_and_recall() {
+    let cli = Cli::new();
+    let decide = |title: &str| {
+        let args = json!({ "kind": "decision", "title": title, "body": "why", "topic": "storage" });
+        ("record", args)
+    };
+    let replace = json!({ "id": 1, "action": "replace", "by": 2, "reason": "simpler" });
+    let answers = cli.tools(&[
+        decide("Use Postgres"),
+        decide("Use SQLite"),
+        ("correct", replace.clone()),
+        ("recall", json!({ "query": "postgres" })),
+        ("overview", json!({})),
+        ("correct", replace),
+        (
+            "record",
+            json!({ "kind": "decision", "title": "No reason" }),
+        ),
+    ]);
+    assert_eq!(answers[0].0, "Recorded #1");
+    assert!(answers[1].0.contains("#1 Use Postgres"), "{answers:?}");
+    assert!(answers[3].0.contains("REPLACED by #2 Use SQLite"));
+    assert!(answers[4].0.contains("## Decisions in force (1)"));
+    assert!(answers[..5].iter().all(|(_, error)| !error));
+    assert!(answers[5..].iter().all(|(_, error)| *error));
+    assert!(answers[5].0.contains("already replaced by #2"));
+}
+
+#[test]
+fn init_keeps_what_was_there_and_undo_brings_it_back() {
+    let cli = Cli::new();
+    let settings = r#"{
+  "model": "opus",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mine"
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+    let servers =
+        "{\n  \"mcpServers\": {\n    \"other\": {\n      \"command\": \"x\"\n    }\n  }\n}\n";
+    let guide = "# Rules\r\n\r\nBe kind.\r\n";
+    cli.write(".claude/settings.json", settings);
+    cli.write(".mcp.json", servers);
+    cli.write("CLAUDE.md", guide);
+    let sub = cli.repo.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    assert!(cli.run_in(&sub, &["init"]).0);
+
+    let new: Value = serde_json::from_str(&cli.read(".claude/settings.json")).unwrap();
+    assert_eq!(
+        new["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+        "mine"
+    );
+    assert_eq!(
+        new["hooks"]["SessionStart"][1]["hooks"][0]["args"][1],
+        "session-start"
+    );
+    assert_eq!(
+        new["hooks"]["SessionEnd"][0]["hooks"][0]["args"][1],
+        "session-end"
+    );
+    let new: Value = serde_json::from_str(&cli.read(".mcp.json")).unwrap();
+    assert!(new["mcpServers"]["other"].is_object() && new["mcpServers"]["aidb"].is_object());
+    let new = cli.read("CLAUDE.md");
+    assert!(new.starts_with(guide) && new.contains("aidb:start"));
+    assert_eq!(new.matches('\n').count(), new.matches("\r\n").count());
+
+    let again = cli.run(&["init"]);
+    assert_eq!(again.matches("nothing to change").count(), 3, "{again}");
+    cli.run(&["init", "--undo"]);
+    assert_eq!(cli.read(".claude/settings.json"), settings);
+    assert_eq!(cli.read(".mcp.json"), servers);
+    assert_eq!(cli.read("CLAUDE.md"), guide);
+}
+
+#[test]
+fn undo_removes_the_files_that_init_made() {
+    let cli = Cli::new();
+    cli.run(&["init"]);
+    cli.run(&["init", "--undo"]);
+    for name in [".claude/settings.json", ".mcp.json", "CLAUDE.md"] {
+        assert!(!cli.repo.path().join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn init_changes_nothing_when_a_file_is_not_understood() {
+    let cli = Cli::new();
+    for bad in ["{ // comment\n}", "[]", r#"{"mcpServers": 3}"#] {
+        cli.write(".mcp.json", bad);
+        let (ok, text) = cli.run_in(cli.repo.path(), &["init"]);
+        assert!(!ok && text.contains("Nothing is changed"), "{text}");
+        assert_eq!(cli.read(".mcp.json"), bad);
+        assert!(!cli.repo.path().join(".claude/settings.json").exists());
+    }
+    cli.write(".mcp.json", "{}");
+    cli.write(
+        ".claude/settings.json",
+        r#"{"hooks": {"SessionStart": [1, {}]}}"#,
+    );
+    cli.run(&["init"]);
+    assert!(cli.read(".claude/settings.json").contains("session-start"));
+}
+
+#[test]
+fn init_refuses_the_home_folder() {
+    let cli = Cli::new();
+    let home = tempfile::tempdir().unwrap();
+    let out = cli
+        .command(home.path(), &["init"])
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .output()
+        .unwrap();
+    // Windows asks the system for the home folder, not the environment.
+    assert!(cfg!(windows) || !out.status.success());
 }

@@ -6,8 +6,8 @@ use clap::{Args, Parser, Subcommand};
 
 use aidb::event::{Change, Context, Event, NoteType};
 use aidb::project::{self, Project};
-use aidb::recall::{Hit, Scope};
 use aidb::store::{Store, default_path};
+use aidb::{hook, init, mcp};
 
 /// Local project memory: history and decisions in one SQLite database.
 #[derive(Parser)]
@@ -54,6 +54,18 @@ enum Cmd {
     },
     /// Show where the database is.
     Path,
+    /// Connect this project to Claude Code.
+    Init {
+        /// Take out everything that init added. The recorded history stays.
+        #[arg(long)]
+        undo: bool,
+    },
+    /// Offer the tools to Claude Code. Claude Code runs this itself.
+    #[command(hide = true)]
+    Mcp,
+    /// Handle a Claude Code event. Claude Code runs this itself.
+    #[command(hide = true)]
+    Hook { event: hook::Moment },
 }
 
 #[derive(Subcommand)]
@@ -113,6 +125,13 @@ enum Record {
         #[arg(long)]
         reason: String,
     },
+    /// What was done in a session so far. The last one counts.
+    Summary {
+        /// Use - to read it from standard input.
+        summary: String,
+        #[arg(long)]
+        session: String,
+    },
     /// The start of a session.
     SessionStart {
         #[arg(long)]
@@ -161,6 +180,11 @@ fn main() -> Result<()> {
         println!("{}", path.display());
         return Ok(());
     }
+    match cli.command {
+        Cmd::Init { undo: true } => return init::undo(&cli.dir),
+        Cmd::Mcp => return mcp::serve(path),
+        _ => {}
+    }
     let mut store = Store::open(&path)?;
     match cli.command {
         Cmd::Record(record) => {
@@ -171,20 +195,8 @@ fn main() -> Result<()> {
                 ..Context::default()
             };
             let event = record.into_event(&mut ctx)?;
-            let id = store.append(&ctx, &event)?;
-            println!("Recorded #{id}");
-            if let Event::Decision { replaces: None, .. } = event {
-                let related = store.related(id, 3)?;
-                if !related.is_empty() {
-                    println!("Related decisions still in force:");
-                    for r in &related {
-                        println!("- #{} {}", r.id, r.title);
-                    }
-                    println!(
-                        "If #{id} replaces one of them, run: aidb record replace <ID> --by {id}"
-                    );
-                }
-            }
+            let how = "run: aidb record replace <ID> --by";
+            println!("{}", store.record(&ctx, &event, how)?);
         }
         Cmd::Recall { query, all, limit } => {
             let query = query.join(" ");
@@ -193,21 +205,14 @@ fn main() -> Result<()> {
             } else {
                 Some(Project::find(&cli.dir)?.register(&mut store)?)
             };
-            let find = |scope| store.recall(project.as_deref(), &query, scope, limit);
-            let (decisions, others) = (find(Scope::Decisions)?, find(Scope::Others)?);
-            if decisions.is_empty() && others.is_empty() {
-                println!("Nothing found. Try other words.");
-            }
-            print_hits("Decisions", &decisions, 600, all);
-            print_hits("Other", &others, 200, all);
+            println!("{}", store.recall_text(project.as_deref(), &query, limit)?);
         }
         Cmd::Overview => {
             let project = Project::find(&cli.dir)?.register(&mut store)?;
             print!("{}", store.overview(&project)?);
         }
         Cmd::Sync => {
-            let project = Project::find(&cli.dir)?.register(&mut store)?;
-            let added = store.append_commits(&project, &project::commits(&cli.dir)?)?;
+            let (_, added) = project::sync(&mut store, &cli.dir)?;
             println!("Added {added} commits");
         }
         Cmd::Rebuild => println!("Rebuilt from {} events", store.rebuild()?),
@@ -218,7 +223,13 @@ fn main() -> Result<()> {
             );
             println!("Removed the text of {} events", store.purge(id)?);
         }
-        Cmd::Path => unreachable!("handled above"),
+        Cmd::Init { .. } => {
+            init::init(&cli.dir)?;
+            let (_, added) = project::sync(&mut store, &cli.dir)?;
+            println!("Added {added} commits to the history");
+        }
+        Cmd::Hook { event } => print!("{}", hook::run(&mut store, event, std::io::stdin())?),
+        Cmd::Path | Cmd::Mcp => unreachable!("handled above"),
     }
     Ok(())
 }
@@ -258,6 +269,12 @@ impl Record {
             Self::Withdraw { id, reason } => correction(id, Change::Withdraw, reason),
             Self::Replace { id, by, reason } => correction(id, Change::ReplacedBy { by }, reason),
             Self::Resolve { id, reason } => correction(id, Change::Resolve, reason),
+            Self::Summary { summary, session } => {
+                ctx.session = Some(session);
+                Event::SessionSummary {
+                    summary: text(summary)?,
+                }
+            }
             Self::SessionStart { session } => {
                 ctx.session = Some(session);
                 Event::SessionStarted
@@ -304,35 +321,4 @@ fn text(arg: String) -> Result<String> {
         bail!("standard input is empty");
     }
     Ok(text.trim().to_owned())
-}
-
-fn print_hits(heading: &str, hits: &[Hit], max_body: usize, show_project: bool) {
-    if hits.is_empty() {
-        return;
-    }
-    println!("## {heading}");
-    for hit in hits {
-        let status = match (&hit.replaced_by, &hit.status_note) {
-            (Some((id, title)), _) => format!("REPLACED by #{id} {title}"),
-            (None, Some(note)) if !note.is_empty() => format!("{}: {note}", hit.status),
-            _ => hit.status.clone(),
-        };
-        println!("\n#{} {}", hit.id, hit.title);
-        let mut facts = vec![hit.at[..10].to_owned(), hit.kind.clone(), status];
-        facts.extend(hit.topic.iter().map(|t| format!("topic {t}")));
-        if show_project {
-            facts.push(hit.project.clone());
-        }
-        println!("  {}", facts.join(" | "));
-        if !hit.body.is_empty() {
-            let body: String = hit.body.chars().take(max_body).collect();
-            let more = if hit.body.chars().count() > max_body {
-                "..."
-            } else {
-                ""
-            };
-            println!("  {}{more}", body.trim_end().replace('\n', "\n  "));
-        }
-    }
-    println!();
 }

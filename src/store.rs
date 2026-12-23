@@ -354,6 +354,13 @@ fn apply(tx: &Connection, id: i64) -> Result<()> {
                 params![row.session, row.project, row.at, summary],
             )?;
         }
+        Event::SessionSummary { summary } => {
+            tx.execute(
+                "INSERT INTO session (id, project, started_at, summary) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (id) DO UPDATE SET summary = excluded.summary",
+                params![row.session, row.project, row.at, summary],
+            )?;
+        }
         Event::Commit { title } => insert(tx, id, &row, "commit", None, title, "", None, "done")?,
         Event::Decision {
             title,

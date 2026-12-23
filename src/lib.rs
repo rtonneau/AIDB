@@ -1,7 +1,9 @@
-//! AIDB: local project memory for AI-assisted development.
-
 pub mod event;
+pub mod hook;
+pub mod init;
+pub mod mcp;
 pub mod overview;
 pub mod project;
 pub mod recall;
+pub mod report;
 pub mod store;

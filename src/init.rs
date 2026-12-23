@@ -1,0 +1,227 @@
+//! Connecting a project to Claude Code, and taking the connection out again.
+//!
+//! Only entries that belong to aidb are changed. All files are read and checked before the
+//! first one is written, so a file that can't be understood stops everything.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, ensure};
+use serde_json::{Map, Value, json};
+
+use crate::project;
+
+const START: &str = "<!-- aidb:start -->";
+const END: &str = "<!-- aidb:end -->";
+const GUIDE: &str = include_str!("guide.md");
+/// Claude Code event, aidb's name for it, and the seconds it may take.
+const HOOKS: [(&str, &str, u64); 2] = [
+    ("SessionStart", "session-start", 30),
+    ("SessionEnd", "session-end", 10),
+];
+
+pub fn init(dir: &Path) -> Result<()> {
+    ensure!(
+        on_path(),
+        "aidb is not on your PATH, so Claude Code can't start it. Run cargo install --path . in \
+         the aidb folder first"
+    );
+    apply(dir, true)?;
+    println!("Start a new Claude Code session here, and approve the aidb server when it asks");
+    Ok(())
+}
+
+pub fn undo(dir: &Path) -> Result<()> {
+    apply(dir, false)
+}
+
+fn apply(dir: &Path, add: bool) -> Result<()> {
+    let top = std::fs::canonicalize(project::top(dir))
+        .with_context(|| format!("could not find the folder {}", dir.display()))?;
+    let home = dirs::home_dir().and_then(|home| std::fs::canonicalize(home).ok());
+    ensure!(
+        home.as_ref() != Some(&top),
+        "this is your home folder, where the settings are for all projects. Run this in a project"
+    );
+    let guide = ["CLAUDE.md", ".claude/CLAUDE.md"]
+        .map(|name| top.join(name))
+        .into_iter()
+        .find(|path| path.exists())
+        .unwrap_or_else(|| top.join("CLAUDE.md"));
+    let edits = [
+        Edit::json(top.join(".claude").join("settings.json"), |v| hooks(v, add))?,
+        Edit::json(top.join(".mcp.json"), |v| server(v, add))?,
+        Edit::text(guide, |old| guide_text(old, add))?,
+    ];
+    for edit in edits {
+        edit.write(&top)?;
+    }
+    Ok(())
+}
+
+struct Edit {
+    path: PathBuf,
+    old: Option<String>,
+    /// Empty when nothing is left, so that the file can go.
+    new: String,
+}
+
+impl Edit {
+    fn text(path: PathBuf, change: impl FnOnce(&str) -> Result<String>) -> Result<Self> {
+        let old = match std::fs::read_to_string(&path) {
+            Ok(old) => Some(old),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(e).with_context(|| format!("could not read {}", path.display()));
+            }
+        };
+        let new = change(old.as_deref().unwrap_or_default())
+            .with_context(|| format!("could not change {}. Nothing is changed", path.display()))?;
+        Ok(Self { path, old, new })
+    }
+
+    fn json(
+        path: PathBuf,
+        change: impl FnOnce(&mut Map<String, Value>) -> Result<()>,
+    ) -> Result<Self> {
+        Self::text(path, |old| {
+            let text = old.trim_start_matches('\u{feff}');
+            let before: Map<String, Value> = if text.trim().is_empty() {
+                Map::new()
+            } else {
+                serde_json::from_str(text).context("it is not plain JSON")?
+            };
+            let mut after = before.clone();
+            change(&mut after)?;
+            if after == before {
+                // Keeps the layout of a file that is already right.
+                return Ok(old.to_owned());
+            }
+            if after.is_empty() {
+                return Ok(String::new());
+            }
+            Ok(serde_json::to_string_pretty(&after)? + "\n")
+        })
+    }
+
+    fn write(self, top: &Path) -> Result<()> {
+        let name = self.path.strip_prefix(top).unwrap_or(&self.path).display();
+        if self.old.as_deref().unwrap_or_default() == self.new {
+            println!("{name}: nothing to change");
+            return Ok(());
+        }
+        if self.new.is_empty() {
+            std::fs::remove_file(&self.path)?;
+            println!("{name}: removed, it held nothing else");
+            return Ok(());
+        }
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&self.path, self.new)
+            .with_context(|| format!("could not write {}", self.path.display()))?;
+        let what = if self.old.is_some() {
+            "changed"
+        } else {
+            "created"
+        };
+        println!("{name}: {what}");
+        Ok(())
+    }
+}
+
+fn hooks(settings: &mut Map<String, Value>, add: bool) -> Result<()> {
+    if !add && !settings.contains_key("hooks") {
+        return Ok(());
+    }
+    let hooks = object(settings, "hooks")?;
+    for (event, name, timeout) in HOOKS {
+        let wanted = json!({
+            "type": "command", "command": "aidb", "args": ["hook", name], "timeout": timeout
+        });
+        if !add && !hooks.contains_key(event) {
+            continue;
+        }
+        let groups = hooks
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .with_context(|| format!("hooks.{event} is not a list"))?;
+        let present = groups
+            .iter()
+            .any(|g| g["hooks"].as_array().is_some_and(|h| h.contains(&wanted)));
+        if add && present {
+            continue;
+        }
+        groups.retain_mut(|group| {
+            let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = list.len();
+            list.retain(|hook| !(hook["command"] == "aidb" && hook["args"][0] == "hook"));
+            before == list.len() || !list.is_empty()
+        });
+        if add {
+            groups.push(json!({ "hooks": [wanted] }));
+        } else if groups.is_empty() {
+            hooks.shift_remove(event);
+        }
+    }
+    if !add && hooks.is_empty() {
+        settings.shift_remove("hooks");
+    }
+    Ok(())
+}
+
+fn server(config: &mut Map<String, Value>, add: bool) -> Result<()> {
+    if add {
+        let entry = json!({ "type": "stdio", "command": "aidb", "args": ["mcp"] });
+        object(config, "mcpServers")?.insert("aidb".into(), entry);
+    } else if config.contains_key("mcpServers") {
+        let servers = object(config, "mcpServers")?;
+        servers.shift_remove("aidb");
+        if servers.is_empty() {
+            config.shift_remove("mcpServers");
+        }
+    }
+    Ok(())
+}
+
+fn object<'a>(map: &'a mut Map<String, Value>, key: &str) -> Result<&'a mut Map<String, Value>> {
+    map.entry(key)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .with_context(|| format!("{key} is not an object"))
+}
+
+/// Puts the guide at the end of the file, or where it already is.
+fn guide_text(old: &str, add: bool) -> Result<String> {
+    let newline = if old.contains("\r\n") { "\r\n" } else { "\n" };
+    let block = format!("{START}\n{}\n{END}", GUIDE.trim()).replace('\n', newline);
+    let Some(start) = old.find(START) else {
+        ensure!(!old.contains(END), "it has {END} without {START}");
+        return Ok(match (add, old.trim().is_empty()) {
+            (false, _) => old.to_owned(),
+            (true, true) => block + newline,
+            (true, false) => format!("{}{newline}{newline}{block}{newline}", old.trim_end()),
+        });
+    };
+    let len = old[start..]
+        .find(END)
+        .with_context(|| format!("it has {START} without {END}"))?;
+    let (before, after) = (&old[..start], &old[start + len + END.len()..]);
+    if add {
+        return Ok(format!("{before}{block}{after}"));
+    }
+    let (before, after) = (before.trim_end(), after.trim_start());
+    Ok(match (before.is_empty(), after.is_empty()) {
+        (true, _) => after.to_owned(),
+        (false, true) => format!("{before}{newline}"),
+        (false, false) => format!("{before}{newline}{newline}{after}"),
+    })
+}
+
+fn on_path() -> bool {
+    let name = format!("aidb{}", std::env::consts::EXE_SUFFIX);
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&name).is_file()))
+}

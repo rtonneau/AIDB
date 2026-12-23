@@ -11,6 +11,10 @@ pub enum Event {
     SessionEnded {
         summary: String,
     },
+    /// What was done so far. The last summary of a session counts.
+    SessionSummary {
+        summary: String,
+    },
     Commit {
         title: String,
     },
@@ -90,6 +94,7 @@ impl Event {
         match self {
             Self::SessionStarted => "session_started",
             Self::SessionEnded { .. } => "session_ended",
+            Self::SessionSummary { .. } => "session_summary",
             Self::Commit { .. } => "commit",
             Self::Decision { .. } => "decision",
             Self::Note { .. } => "note",
@@ -111,6 +116,10 @@ impl Event {
             }
             Self::SessionStarted | Self::SessionEnded { .. } => {
                 ensure!(ctx.session.is_some(), "a session event needs a session id");
+            }
+            Self::SessionSummary { summary } => {
+                ensure!(ctx.session.is_some(), "a summary needs a session id");
+                ensure!(!summary.trim().is_empty(), "the summary is empty");
             }
             Self::Commit { .. } => {
                 ensure!(ctx.commit.is_some(), "a commit event needs a commit id");
@@ -138,7 +147,9 @@ impl Event {
         const GONE: &str = "[purged]";
         match self {
             Self::SessionStarted | Self::ProjectLinked { .. } => {}
-            Self::SessionEnded { summary } => *summary = GONE.into(),
+            Self::SessionEnded { summary } | Self::SessionSummary { summary } => {
+                *summary = GONE.into();
+            }
             Self::Commit { title } => *title = GONE.into(),
             Self::Decision {
                 title,
