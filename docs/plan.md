@@ -24,7 +24,9 @@
 | `src/recall.rs` | Search |
 | `src/overview.rs` | One-page overview |
 | `src/report.rs` | Answers shared by the command line and the tools |
-| `src/hook.rs` | Session start and end |
+| `src/hook.rs` | Session start and end, reminders |
+| `src/reminder.rs` | When to remind |
+| `src/secret.rs` | Keeping secrets out |
 | `src/mcp.rs` | Tools for Claude |
 | `src/init.rs`, `src/guide.md` | Connecting a project to Claude Code |
 | `src/main.rs` | Command line |
@@ -39,6 +41,7 @@
 - [x] 5. Command line and outside queries
 - [x] 6. Trial at 50, 500 and 5,000 events
 - [x] 7. Hooks, tools and `init`, tried with the real Claude Code program
+- [x] 8. Reminder to record decisions, and the secrets filter
 
 ## Likely problems, each with a test
 

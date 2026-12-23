@@ -15,7 +15,8 @@ use crate::store::Store;
 
 const INSTRUCTIONS: &str = "The project's memory: what was decided and why, and what happened. \
     Recall before you make or change a design choice. Record each decision when it is made, with \
-    its reason. Never record passwords, keys or other secrets.";
+    its reason. Never record passwords, keys or other secrets. Text between \
+    <private> and </private> is not saved.";
 
 #[derive(Clone)]
 struct Server {

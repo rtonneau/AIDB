@@ -8,9 +8,12 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::event::{Change, Context, Event};
+use crate::secret;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const SCHEMA: &str = include_str!("schema.sql");
+/// What version 2 added.
+const REMINDER: &str = include_str!("reminder.sql");
 const GUARD: &str = include_str!("guard.sql");
 
 pub struct Store {
@@ -53,7 +56,12 @@ impl Store {
         match version {
             0 => {
                 tx.execute_batch(SCHEMA)?;
+                tx.execute_batch(REMINDER)?;
                 tx.execute_batch(GUARD)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            1 => {
+                tx.execute_batch(REMINDER)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             SCHEMA_VERSION => {}
@@ -202,6 +210,9 @@ fn append(tx: &Connection, ctx: &Context, event: &Event) -> Result<i64> {
         _ => current_key(tx, &ctx.project)?,
     };
     check_target(tx, &project, event)?;
+    let mut event = event.clone();
+    event.hide_secrets();
+    let paths: Vec<String> = ctx.paths.iter().map(|path| secret::hide(path)).collect();
     tx.prepare_cached(
         "INSERT INTO event (at, recorded_at, project, session, commit_sha, paths, kind, payload)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -212,9 +223,9 @@ fn append(tx: &Connection, ctx: &Context, event: &Event) -> Result<i64> {
         project,
         ctx.session,
         ctx.commit,
-        serde_json::to_string(&ctx.paths)?,
+        serde_json::to_string(&paths)?,
         event.kind(),
-        serde_json::to_string(event)?,
+        serde_json::to_string(&event)?,
     ])?;
     let id = tx.last_insert_rowid();
     apply(tx, id)?;
@@ -222,7 +233,7 @@ fn append(tx: &Connection, ctx: &Context, event: &Event) -> Result<i64> {
 }
 
 /// Whole seconds in UTC, so that times sort as text.
-fn utc(at: Timestamp) -> String {
+pub(crate) fn utc(at: Timestamp) -> String {
     at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 

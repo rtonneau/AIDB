@@ -13,11 +13,31 @@ use crate::project;
 const START: &str = "<!-- aidb:start -->";
 const END: &str = "<!-- aidb:end -->";
 const GUIDE: &str = include_str!("guide.md");
-/// Claude Code event, aidb's name for it, and the seconds it may take.
-const HOOKS: [(&str, &str, u64); 2] = [
-    ("SessionStart", "session-start", 30),
-    ("SessionEnd", "session-end", 10),
-];
+
+/// The hooks for each Claude Code event.
+fn wanted_hooks() -> [(&'static str, Value); 4] {
+    let hook = |name: &str, seconds: u64| json!({ "type": "command", "command": "aidb", "args": ["hook", name], "timeout": seconds });
+    let after = |rule: &str| {
+        let mut hook = hook("remind", 10);
+        hook["if"] = rule.into();
+        hook
+    };
+    [
+        (
+            "SessionStart",
+            json!({ "hooks": [hook("session-start", 30)] }),
+        ),
+        ("UserPromptSubmit", json!({ "hooks": [hook("remind", 10)] })),
+        (
+            "PostToolUse",
+            json!({
+                "matcher": "Bash|PowerShell",
+                "hooks": [after("Bash(git commit *)"), after("PowerShell(git commit *)")]
+            }),
+        ),
+        ("SessionEnd", json!({ "hooks": [hook("session-end", 10)] })),
+    ]
+}
 
 pub fn init(dir: &Path) -> Result<()> {
     ensure!(
@@ -134,10 +154,7 @@ fn hooks(settings: &mut Map<String, Value>, add: bool) -> Result<()> {
         return Ok(());
     }
     let hooks = object(settings, "hooks")?;
-    for (event, name, timeout) in HOOKS {
-        let wanted = json!({
-            "type": "command", "command": "aidb", "args": ["hook", name], "timeout": timeout
-        });
+    for (event, wanted) in wanted_hooks() {
         if !add && !hooks.contains_key(event) {
             continue;
         }
@@ -146,10 +163,7 @@ fn hooks(settings: &mut Map<String, Value>, add: bool) -> Result<()> {
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .with_context(|| format!("hooks.{event} is not a list"))?;
-        let present = groups
-            .iter()
-            .any(|g| g["hooks"].as_array().is_some_and(|h| h.contains(&wanted)));
-        if add && present {
+        if add && groups.contains(&wanted) {
             continue;
         }
         groups.retain_mut(|group| {
@@ -161,7 +175,7 @@ fn hooks(settings: &mut Map<String, Value>, add: bool) -> Result<()> {
             before == list.len() || !list.is_empty()
         });
         if add {
-            groups.push(json!({ "hooks": [wanted] }));
+            groups.push(wanted);
         } else if groups.is_empty() {
             hooks.shift_remove(event);
         }

@@ -15,6 +15,11 @@ impl Store {
     pub fn record(&mut self, ctx: &Context, event: &Event, how: &str) -> Result<String> {
         let id = self.append(ctx, event)?;
         let mut out = format!("Recorded #{id}");
+        let mut clean = event.clone();
+        clean.hide_secrets();
+        if clean != *event {
+            out.push_str(". Text that was marked private or looks like a secret was left out");
+        }
         if let Event::Decision { replaces: None, .. } = event {
             let related = self.related(id, 3)?;
             if !related.is_empty() {

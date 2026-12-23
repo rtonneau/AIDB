@@ -5,5 +5,7 @@ pub mod mcp;
 pub mod overview;
 pub mod project;
 pub mod recall;
+pub mod reminder;
 pub mod report;
+mod secret;
 pub mod store;

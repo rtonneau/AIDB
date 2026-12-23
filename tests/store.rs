@@ -1,6 +1,8 @@
 use aidb::event::{Change, Context, Event, NoteType};
 use aidb::recall::Scope;
+use aidb::reminder::Occasion;
 use aidb::store::{Commit, Store};
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -489,4 +491,54 @@ fn a_database_from_a_newer_version_is_left_alone() {
         .pragma_update(None, "user_version", 99)
         .unwrap();
     assert!(Store::open(&db.dir.path().join("aidb.db")).is_err());
+}
+
+#[test]
+fn reminders_wait_ten_minutes_after_a_start_a_record_or_a_reminder() {
+    let mut db = db();
+    let session = Context {
+        session: Some("s1".into()),
+        ..ctx("p")
+    };
+    db.store.append(&session, &Event::SessionStarted).unwrap();
+    let start = Timestamp::now();
+    let mut due = |session: &str, minutes: i64| {
+        let now = start + SignedDuration::from_mins(minutes);
+        db.store
+            .reminder_due("p", session, Occasion::Prompt, now)
+            .unwrap()
+    };
+    assert!(!due("s1", 5));
+    assert!(due("s1", 11));
+    assert!(!due("s1", 20));
+    assert!(due("s2", 20), "each session has its own reminders");
+    assert!(due("s1", 22));
+    let other = Context {
+        session: Some("s2".into()),
+        ..ctx("p")
+    };
+    db.store.append(&other, &decision("A", None)).unwrap();
+    let mut due = |s: &str| {
+        db.store
+            .reminder_due("p", s, Occasion::Commit, start)
+            .unwrap()
+    };
+    assert!(!due("s2"));
+    assert!(due("s3"), "a record of another session does not count");
+}
+
+#[test]
+fn a_database_from_version_1_is_upgraded() {
+    let mut old = db();
+    old.store
+        .append(&ctx("p"), &decision("Kept", None))
+        .unwrap();
+    let outside = old.outside();
+    outside
+        .execute_batch("DROP TABLE reminder; PRAGMA user_version = 1;")
+        .unwrap();
+    let mut store = Store::open(&old.dir.path().join("aidb.db")).unwrap();
+    assert!(store.overview("p").unwrap().contains("Kept"));
+    let now = Timestamp::now() + SignedDuration::from_hours(1);
+    assert!(store.reminder_due("p", "s", Occasion::Prompt, now).unwrap());
 }

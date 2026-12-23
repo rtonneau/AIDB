@@ -75,6 +75,14 @@ impl Cli {
         (out.status.success(), String::from_utf8(out.stdout).unwrap())
     }
 
+    fn remind(&self, event: &str) -> String {
+        let input =
+            json!({ "session_id": "s1", "cwd": self.repo.path(), "hook_event_name": event });
+        let (ok, text) = self.run_with(&["hook", "remind"], &input.to_string());
+        assert!(ok);
+        text
+    }
+
     fn hook(&self, event: &str, source: &str) -> String {
         let input = json!({ "session_id": "s1", "cwd": self.repo.path(), "source": source });
         let (ok, text) = self.run_with(&["hook", event], &input.to_string());
@@ -370,4 +378,81 @@ fn init_refuses_the_home_folder() {
         .unwrap();
     // Windows asks the system for the home folder, not the environment.
     assert!(cfg!(windows) || !out.status.success());
+}
+
+#[test]
+fn a_commit_brings_one_reminder() {
+    let cli = Cli::new();
+    cli.hook("session-start", "startup");
+    assert_eq!(
+        cli.remind("UserPromptSubmit"),
+        "",
+        "the session just started"
+    );
+    assert_eq!(cli.remind("PostToolUse"), "", "there is no new commit");
+    cli.commit("Switch to SQLite");
+    let answer: Value = serde_json::from_str(&cli.remind("PostToolUse")).unwrap();
+    let answer = &answer["hookSpecificOutput"];
+    assert_eq!(answer["hookEventName"], "PostToolUse");
+    let text = answer["additionalContext"].as_str().unwrap();
+    assert!(text.contains("session id s1"));
+    cli.commit("And again");
+    assert_eq!(cli.remind("PostToolUse"), "", "it does not nag");
+    assert!(cli.run(&["overview"]).contains("And again"));
+}
+
+#[test]
+fn a_recorded_decision_keeps_the_reminder_away() {
+    let cli = Cli::new();
+    cli.hook("session-start", "startup");
+    cli.run(&["record", "decision", "Use SQLite", "--reason", "Local"]);
+    cli.commit("Switch to SQLite");
+    assert_eq!(cli.remind("PostToolUse"), "");
+}
+
+#[test]
+fn secrets_are_left_out_and_the_answer_says_so() {
+    let cli = Cli::new();
+    let body = "It needs <private>hunter2</private> and PASSWORD=correcthorse";
+    let args = json!({ "kind": "decision", "title": "Use the vault", "body": body });
+    let answers = cli.tools(&[("record", args), ("recall", json!({ "query": "vault" }))]);
+    assert!(answers[0].0.contains("was left out"), "{answers:?}");
+    assert!(
+        answers[1]
+            .0
+            .contains("It needs [private] and PASSWORD=[private]")
+    );
+    for file in std::fs::read_dir(cli.home.path().join("new folder")).unwrap() {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("hunter2") && !text.contains("correcthorse"));
+    }
+}
+
+#[test]
+fn a_hook_that_fails_never_blocks_a_prompt() {
+    let cli = Cli::new();
+    for args in [["hook", "from-a-newer-version"], ["hook", "remind"]] {
+        let mut command = cli.command(cli.repo.path(), &args);
+        let out = command.stdin(Stdio::null()).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "2 would block it");
+    }
+}
+
+#[test]
+fn init_updates_the_hooks_of_an_older_version() {
+    let cli = Cli::new();
+    cli.run(&["init"]);
+    let current = cli.read(".claude/settings.json");
+    let mut old: Value = serde_json::from_str(&current).unwrap();
+    old["hooks"]["PostToolUse"][0]["matcher"] = "Bash".into();
+    old["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("UserPromptSubmit");
+    cli.write(".claude/settings.json", &old.to_string());
+    cli.run(&["init"]);
+    let new: Value = serde_json::from_str(&cli.read(".claude/settings.json")).unwrap();
+    let current: Value = serde_json::from_str(&current).unwrap();
+    assert_eq!(new, current);
 }

@@ -3,6 +3,8 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::secret;
+
 /// What happened. Stored as JSON in the event log.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -140,6 +142,34 @@ impl Event {
             Self::Correction { .. } | Self::ProjectLinked { .. } => {}
         }
         Ok(())
+    }
+
+    /// Hides secrets in everything a person or an agent wrote.
+    pub(crate) fn hide_secrets(&mut self) {
+        let texts: Vec<&mut String> = match self {
+            Self::SessionStarted | Self::ProjectLinked { .. } => Vec::new(),
+            Self::SessionEnded { summary } | Self::SessionSummary { summary } => vec![summary],
+            Self::Commit { title } => vec![title],
+            Self::Decision {
+                title,
+                reason,
+                topic,
+                ..
+            } => [title, reason].into_iter().chain(topic).collect(),
+            Self::Note {
+                title, body, topic, ..
+            } => [title, body].into_iter().chain(topic).collect(),
+            Self::Correction { change, reason, .. } => {
+                let mut texts = vec![reason];
+                if let Change::Amend { title, body, topic } = change {
+                    texts.extend([title, body, topic].into_iter().flatten());
+                }
+                texts
+            }
+        };
+        for text in texts {
+            *text = secret::hide(text);
+        }
     }
 
     /// Removes everything a person wrote, and keeps how events relate.

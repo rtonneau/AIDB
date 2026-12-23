@@ -171,7 +171,14 @@ struct About {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        // Claude Code takes exit code 2 from a hook as an order to block the prompt.
+        if std::env::args().nth(1).as_deref() == Some("hook") {
+            let _ = error.print();
+            std::process::exit(1);
+        }
+        error.exit()
+    });
     let path = match cli.db {
         Some(path) => path,
         None => default_path()?,

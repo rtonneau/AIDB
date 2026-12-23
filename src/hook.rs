@@ -5,16 +5,21 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 use clap::ValueEnum;
+use jiff::Timestamp;
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::event::{Context, Event};
 use crate::project::{self, Project};
+use crate::reminder::Occasion;
 use crate::store::Store;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Moment {
     SessionStart,
     SessionEnd,
+    /// During a session: a new prompt, or a git commit.
+    Remind,
 }
 
 /// The fields of Claude Code's hook input that matter here.
@@ -23,6 +28,7 @@ struct Input {
     session_id: String,
     cwd: PathBuf,
     source: Option<String>,
+    hook_event_name: Option<String>,
 }
 
 /// Returns the text that Claude Code adds to the session.
@@ -60,6 +66,32 @@ pub fn run(store: &mut Store, moment: Moment, mut input: impl Read) -> Result<St
             store.append(&ctx, &Event::SessionEnded { summary })?;
             project::sync(store, &dir)?;
             Ok(String::new())
+        }
+        Moment::Remind => {
+            let name = input.hook_event_name.unwrap_or_default();
+            let occasion = if name == "PostToolUse" {
+                // The command that ran may look like a commit without being one.
+                if project::sync(store, &dir)?.1 == 0 {
+                    return Ok(String::new());
+                }
+                Occasion::Commit
+            } else {
+                Occasion::Prompt
+            };
+            let id = &input.session_id;
+            let due = store.reminder_due(&ctx.project, id, occasion, Timestamp::now())?;
+            if !due {
+                return Ok(String::new());
+            }
+            let text = format!(
+                "AIDB reminder: nothing was recorded in the project memory recently. If you or \
+                 the user made a decision since then, record it now with its reason, using the \
+                 aidb record tool and session id {id}. Otherwise carry on, and don't mention this."
+            );
+            Ok(json!({ "hookSpecificOutput": {
+                "hookEventName": name, "additionalContext": text
+            } })
+            .to_string())
         }
     }
 }
