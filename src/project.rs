@@ -59,6 +59,38 @@ pub fn top(dir: &Path) -> PathBuf {
     git(dir, &["rev-parse", "--show-toplevel"]).map_or_else(|| dir.to_path_buf(), PathBuf::from)
 }
 
+/// The part of `dir` below the top folder. Empty at the top and outside a repo.
+pub(crate) fn below_top(dir: &Path) -> String {
+    git(dir, &["rev-parse", "--show-prefix"]).unwrap_or_default()
+}
+
+/// The files that commits since then renamed, as old and new path, oldest first.
+pub(crate) fn renames(dir: &Path, since: &str) -> Vec<(String, String)> {
+    let since = format!("--since={since}");
+    let args = [
+        "log",
+        "--reverse",
+        "--no-show-signature",
+        "-M",
+        "--diff-filter=R",
+        "--name-status",
+        "-z",
+        "--format=",
+        &since,
+    ];
+    let out = git(dir, &args).unwrap_or_default();
+    let mut parts = out.split('\0').map(|part| part.trim_start_matches('\n'));
+    let mut renames = Vec::new();
+    while let Some(part) = parts.next() {
+        if part.starts_with('R')
+            && let (Some(old), Some(new)) = (parts.next(), parts.next())
+        {
+            renames.push((old.to_owned(), new.to_owned()));
+        }
+    }
+    renames
+}
+
 /// The commit that is checked out, if any.
 pub fn head(dir: &Path) -> Option<String> {
     git(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
@@ -111,7 +143,7 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 /// Forward slashes and no `\\?\` prefix, so that one folder has one spelling.
-fn plain_path(path: &Path) -> String {
+pub(crate) fn plain_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     if !cfg!(windows) {
         return text.into_owned();

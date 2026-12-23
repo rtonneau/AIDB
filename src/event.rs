@@ -66,7 +66,8 @@ impl NoteType {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Change {
-    /// Replace the given fields and keep the others.
+    /// Replace the given fields and keep the others. The event's own paths, if it has any,
+    /// replace the paths of the target.
     Amend {
         title: Option<String>,
         body: Option<String>,
@@ -131,7 +132,7 @@ impl Event {
                 ..
             } => {
                 ensure!(
-                    title.is_some() || body.is_some() || topic.is_some(),
+                    title.is_some() || body.is_some() || topic.is_some() || !ctx.paths.is_empty(),
                     "the correction changes nothing"
                 );
                 ensure!(

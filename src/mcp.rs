@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
@@ -10,11 +10,13 @@ use serde::Deserialize;
 
 use crate::event::{Change, Context, Event, NoteType};
 use crate::hook::project_dir;
+use crate::paths::Checkout;
 use crate::project::{self, Project};
+use crate::report::Ask;
 use crate::store::Store;
 
 const INSTRUCTIONS: &str = "The project's memory: what was decided and why, and what happened. \
-    Recall before you make or change a design choice. Record each decision when it is made, with \
+    Recall before you make or change a design choice, and with a path before you change a file. Record each decision when it is made, with \
     its reason. Never record passwords, keys or other secrets. Text between \
     <private> and </private> is not saved.";
 
@@ -50,7 +52,8 @@ struct RecordInput {
     topic: Option<String>,
     /// The number of the earlier decision that this decision replaces.
     replaces: Option<i64>,
-    /// Files that this is about.
+    /// Files or folders that this is about. For a decision, give those that must follow it, so
+    /// that it is found before they are changed.
     #[serde(default)]
     paths: Vec<String>,
     /// The session id from the overview. A session_summary needs it.
@@ -61,7 +64,7 @@ struct RecordInput {
 #[serde(rename_all = "snake_case")]
 #[schemars(crate = "rmcp::schemars")]
 enum Action {
-    /// Change the title, body or topic.
+    /// Change the title, body, topic or paths.
     Amend,
     /// It no longer applies, and nothing replaces it.
     Withdraw,
@@ -87,13 +90,21 @@ struct CorrectInput {
     body: Option<String>,
     /// For amend.
     topic: Option<String>,
+    /// For amend: the files or folders that it is about, in place of the earlier ones.
+    #[serde(default)]
+    paths: Vec<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 struct RecallInput {
-    /// Words or a question. Entries with any of the words match, the best first.
+    /// Words or a question. Entries with any of the words match, the best first. Can be left
+    /// out when there is a path.
+    #[serde(default)]
     query: String,
+    /// A file or folder. Gives only what is recorded about it, or about a folder that holds it.
+    /// Files that git renamed are found too.
+    path: Option<String>,
     /// Search every project instead of this one.
     #[serde(default)]
     all_projects: bool,
@@ -118,7 +129,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Search the project's past decisions, and whether they still hold, then commits and notes",
+        description = "Search the project's past decisions, and whether they still hold, then commits and notes. Give a path to see what was decided about a file or folder",
         annotations(read_only_hint = true)
     )]
     fn recall(&self, Parameters(input): Parameters<RecallInput>) -> Result<String, String> {
@@ -144,13 +155,18 @@ impl Server {
         Ok((store, project))
     }
 
+    fn normalize(&self, paths: &[String]) -> Vec<String> {
+        let checkout = Checkout::new(&self.dir);
+        paths.iter().map(|path| checkout.normalize(path)).collect()
+    }
+
     fn try_record(&self, input: RecordInput) -> Result<String> {
         let (mut store, project) = self.open()?;
         let ctx = Context {
             project,
             session: input.session,
             commit: project::head(&self.dir),
-            paths: input.paths,
+            paths: self.normalize(&input.paths),
             ..Context::default()
         };
         let RecordInput {
@@ -197,6 +213,7 @@ impl Server {
         let ctx = Context {
             project,
             commit: project::head(&self.dir),
+            paths: self.normalize(&input.paths),
             ..Context::default()
         };
         let event = Event::Correction {
@@ -209,10 +226,20 @@ impl Server {
     }
 
     fn try_recall(&self, input: &RecallInput) -> Result<String> {
+        ensure!(
+            input.path.is_some() || !input.query.trim().is_empty(),
+            "give a query or a path"
+        );
         let (store, project) = self.open()?;
         let project = (!input.all_projects).then_some(project);
         let limit = input.limit.unwrap_or(5).min(50);
-        store.recall_text(project.as_deref(), &input.query, limit)
+        store.recall_text(&Ask {
+            project: project.as_deref(),
+            query: &input.query,
+            path: input.path.as_deref(),
+            checkout: &Checkout::new(&self.dir),
+            limit,
+        })
     }
 }
 

@@ -456,3 +456,117 @@ fn init_updates_the_hooks_of_an_older_version() {
     let current: Value = serde_json::from_str(&current).unwrap();
     assert_eq!(new, current);
 }
+
+#[test]
+fn a_decision_is_found_by_its_file_and_folder() {
+    let cli = Cli::new();
+    cli.write("src/net/client.rs", "client");
+    cli.write("src/ui.rs", "ui");
+    let decide = |title: &str, paths: &[&str]| {
+        let args = json!({ "kind": "decision", "title": title, "body": "why", "paths": paths });
+        ("record", args)
+    };
+    let full = cli.repo.path().join("src/net/client.rs");
+    let look = |path: &str| ("recall", json!({ "path": path }));
+    let answers = cli.tools(&[
+        decide("Retry twice", &[full.to_str().unwrap()]),
+        decide("No threads", &["./src/"]),
+        decide("Dark theme", &["src/ui.rs"]),
+        look("src/net/client.rs"),
+        look("src/net"),
+        look("src/other.rs"),
+        look("docs"),
+        ("recall", json!({ "query": "client.rs" })),
+        (
+            "recall",
+            json!({ "path": "src/net/client.rs", "query": "threads" }),
+        ),
+        ("recall", json!({})),
+        ("recall", json!({ "path": "src", "all_projects": true })),
+        ("recall", json!({ "path": "src", "limit": 1 })),
+    ]);
+    let titles = |i: usize| {
+        ["Retry twice", "No threads", "Dark theme"].map(|title| answers[i].0.contains(title))
+    };
+    assert_eq!(titles(3), [true, true, false], "{answers:?}");
+    // The file itself comes before the folder, although the folder is newer.
+    let (file, folder) = answers[3].0.split_once("No threads").unwrap();
+    assert!(file.contains("Files: src/net/client.rs\n"), "{file}");
+    assert!(folder.ends_with("Files: src"), "{folder}");
+    assert_eq!(titles(4), [true, true, false]);
+    assert_eq!(titles(5), [false, true, false]);
+    assert_eq!(answers[6].0, "Nothing is recorded about docs.");
+    assert_eq!(titles(7), [true, false, false]);
+    assert_eq!(titles(8), [false, true, false]);
+    assert!(answers[9].1 && answers[10].1, "{answers:?}");
+    assert!(answers[11].0.contains("2 more."), "{answers:?}");
+
+    // From a subfolder, a path is relative to it.
+    let (_, text) = cli.run_in(&cli.repo.path().join("src"), &["recall", "--path", "ui.rs"]);
+    assert!(text.contains("Dark theme"), "{text}");
+}
+
+#[test]
+fn a_decision_follows_files_that_git_moved() {
+    let cli = Cli::new();
+    let body = |name: &str| format!("fn {name}() {{}}\n").repeat(20);
+    cli.write("src/old name é.rs", &body("a"));
+    cli.write("lib/one.rs", &body("b"));
+    cli.write("lib/two.rs", &body("c"));
+    cli.write("gone.rs", "gone");
+    cli.git(&["add", "."]);
+    cli.commit("Add files");
+    let decide = |title, path| {
+        cli.run(&["record", "decision", title, "--reason", "r", "--path", path]);
+    };
+    decide("About the file", "src/old name é.rs");
+    decide("About the folder", "lib");
+    decide("About nothing", "gone.rs");
+    cli.git(&["mv", "src/old name é.rs", "src/middle.rs"]);
+    cli.git(&["mv", "lib", "core"]);
+    cli.git(&["rm", "-q", "gone.rs"]);
+    cli.commit("Move");
+    cli.git(&["mv", "src/middle.rs", "src/new.rs"]);
+    cli.commit("Move again");
+
+    let text = cli.run(&["recall", "--path", "src/new.rs"]);
+    assert!(text.contains("About the file"), "{text}");
+    assert!(
+        text.contains("Files: src/old name é.rs (now src/new.rs)"),
+        "{text}"
+    );
+    let text = cli.run(&["recall", "--path", "core/two.rs"]);
+    assert!(text.contains("Files: lib (now core)"), "{text}");
+    assert!(cli.run(&["recall", "new.rs"]).contains("About the file"));
+    assert!(
+        cli.run(&["recall", "nothing"])
+            .contains("gone.rs (not there now)")
+    );
+}
+
+#[test]
+fn the_files_of_a_decision_can_be_set_later() {
+    let cli = Cli::new();
+    cli.run(&[
+        "record", "decision", "Cap it", "--reason", "r", "--path", "a.rs",
+    ]);
+    let amend = json!({ "id": 1, "action": "amend", "reason": "forgot", "paths": ["b.rs"] });
+    assert!(!cli.tools(&[("correct", amend)])[0].1);
+    let check = || {
+        assert!(cli.run(&["recall", "--path", "b.rs"]).contains("Cap it"));
+        assert!(!cli.run(&["recall", "--path", "a.rs"]).contains("Cap it"));
+    };
+    check();
+    cli.run(&["rebuild"]);
+    check();
+    cli.run(&["record", "amend", "1", "--title", "Cap the size"]);
+    assert!(
+        cli.run(&["recall", "--path", "b.rs"])
+            .contains("Cap the size")
+    );
+    cli.run(&["purge", "1", "--yes"]);
+    assert!(
+        cli.run(&["recall", "--path", "b.rs"])
+            .starts_with("Nothing")
+    );
+}

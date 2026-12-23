@@ -5,7 +5,9 @@ use anyhow::{Context as _, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 
 use aidb::event::{Change, Context, Event, NoteType};
+use aidb::paths::Checkout;
 use aidb::project::{self, Project};
+use aidb::report::Ask;
 use aidb::store::{Store, default_path};
 use aidb::{hook, init, mcp};
 
@@ -30,8 +32,11 @@ enum Cmd {
     Record(Record),
     /// Search past decisions, then everything else.
     Recall {
-        #[arg(required = true)]
+        #[arg(required_unless_present = "path")]
         query: Vec<String>,
+        /// Only what is about this file or folder, or a folder that holds it.
+        #[arg(long, conflicts_with = "all")]
+        path: Option<String>,
         /// Search all projects.
         #[arg(long)]
         all: bool,
@@ -98,6 +103,9 @@ enum Record {
         body: Option<String>,
         #[arg(long)]
         topic: Option<String>,
+        /// A file that it is about. Can be repeated. Takes the place of the earlier files.
+        #[arg(long = "path", value_name = "PATH")]
+        paths: Vec<String>,
         /// Why it is corrected.
         #[arg(long, default_value = "")]
         reason: String,
@@ -162,7 +170,7 @@ struct About {
     /// A subject that groups related entries, such as "storage".
     #[arg(long)]
     topic: Option<String>,
-    /// A file that this is about. Can be repeated.
+    /// A file or folder that this is about. Can be repeated.
     #[arg(long = "path", value_name = "PATH")]
     paths: Vec<String>,
     /// The session that this belongs to.
@@ -202,17 +210,33 @@ fn main() -> Result<()> {
                 ..Context::default()
             };
             let event = record.into_event(&mut ctx)?;
+            let checkout = Checkout::new(&cli.dir);
+            for path in &mut ctx.paths {
+                *path = checkout.normalize(path);
+            }
             let how = "run: aidb record replace <ID> --by";
             println!("{}", store.record(&ctx, &event, how)?);
         }
-        Cmd::Recall { query, all, limit } => {
+        Cmd::Recall {
+            query,
+            path,
+            all,
+            limit,
+        } => {
             let query = query.join(" ");
             let project = if all {
                 None
             } else {
                 Some(Project::find(&cli.dir)?.register(&mut store)?)
             };
-            println!("{}", store.recall_text(project.as_deref(), &query, limit)?);
+            let ask = Ask {
+                project: project.as_deref(),
+                query: &query,
+                path: path.as_deref(),
+                checkout: &Checkout::new(&cli.dir),
+                limit,
+            };
+            println!("{}", store.recall_text(&ask)?);
         }
         Cmd::Overview => {
             let project = Project::find(&cli.dir)?.register(&mut store)?;
@@ -268,8 +292,10 @@ impl Record {
                 title,
                 body,
                 topic,
+                paths,
                 reason,
             } => {
+                ctx.paths = paths;
                 let body = body.map(text).transpose()?;
                 correction(id, Change::Amend { title, body, topic }, reason)
             }

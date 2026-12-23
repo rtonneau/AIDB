@@ -1,7 +1,7 @@
 //! Finding past decisions and other entries.
 
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{Row, params};
 
 use crate::store::{Related, Store};
 
@@ -32,6 +32,31 @@ pub struct Hit {
     pub status: String,
     pub status_note: Option<String>,
     pub replaced_by: Option<(i64, String)>,
+    /// Files and folders that it is about, as they were called when it was recorded.
+    pub paths: Vec<String>,
+}
+
+const COLUMNS: &str = "e.id, e.project, e.at, e.kind, e.title, e.body, e.topic, e.status,
+    e.status_note, r.id, r.title, e.paths";
+
+fn read_hit(r: &Row) -> rusqlite::Result<Hit> {
+    let newer: Option<i64> = r.get(9)?;
+    let paths: String = r.get(11)?;
+    Ok(Hit {
+        id: r.get(0)?,
+        project: r.get(1)?,
+        at: r.get(2)?,
+        kind: r.get(3)?,
+        title: r.get(4)?,
+        body: r.get(5)?,
+        topic: r.get(6)?,
+        status: r.get(7)?,
+        status_note: r.get(8)?,
+        replaced_by: newer
+            .map(|id| Ok::<_, rusqlite::Error>((id, r.get(10)?)))
+            .transpose()?,
+        paths: serde_json::from_str(&paths).unwrap_or_default(),
+    })
 }
 
 impl Store {
@@ -46,36 +71,35 @@ impl Store {
         let Some(words) = match_any(query) else {
             return Ok(Vec::new());
         };
-        let mut stmt = self.db.prepare(
-            "SELECT e.id, e.project, e.at, e.kind, e.title, e.body, e.topic, e.status,
-                    e.status_note, r.id, r.title
-             FROM entry_text t JOIN entry e ON e.id = t.rowid
+        let mut stmt = self.db.prepare(&format!(
+            "SELECT {COLUMNS} FROM entry_text t JOIN entry e ON e.id = t.rowid
              LEFT JOIN entry r ON r.id = e.replaced_by
              WHERE entry_text MATCH ?1 AND (?2 IS NULL OR e.project = ?2)
                AND (e.kind = 'decision') = ?3
-             ORDER BY bm25(entry_text, 3.0, 1.0, 2.0), e.at DESC LIMIT ?4",
-        )?;
+             ORDER BY bm25(entry_text, 3.0, 1.0, 2.0), e.at DESC LIMIT ?4"
+        ))?;
         let hits = stmt
             .query_map(
                 params![words, project, scope == Scope::Decisions, limit as i64],
-                |r| {
-                    Ok(Hit {
-                        id: r.get(0)?,
-                        project: r.get(1)?,
-                        at: r.get(2)?,
-                        kind: r.get(3)?,
-                        title: r.get(4)?,
-                        body: r.get(5)?,
-                        topic: r.get(6)?,
-                        status: r.get(7)?,
-                        status_note: r.get(8)?,
-                        replaced_by: r
-                            .get::<_, Option<i64>>(9)?
-                            .map(|id| Ok::<_, rusqlite::Error>((id, r.get(10)?)))
-                            .transpose()?,
-                    })
-                },
+                read_hit,
             )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(hits)
+    }
+
+    /// Everything in the project that says which files it is about. What still holds comes
+    /// first, then the newest. Keeps only entries with a word of `query` when there is one.
+    pub fn with_paths(&self, project: &str, query: &str, scope: Scope) -> Result<Vec<Hit>> {
+        let words = match_any(query);
+        let mut stmt = self.db.prepare(&format!(
+            "SELECT {COLUMNS} FROM entry e LEFT JOIN entry r ON r.id = e.replaced_by
+             WHERE e.project = ?1 AND (e.kind = 'decision') = ?2 AND e.paths <> '[]'
+               AND (?3 IS NULL OR e.id IN (
+                   SELECT rowid FROM entry_text WHERE entry_text MATCH ?3))
+             ORDER BY e.status IN ('in force', 'open', 'noted') DESC, e.at DESC, e.id DESC"
+        ))?;
+        let hits = stmt
+            .query_map(params![project, scope == Scope::Decisions, words], read_hit)?
             .collect::<rusqlite::Result<_>>()?;
         Ok(hits)
     }

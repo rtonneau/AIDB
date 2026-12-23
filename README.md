@@ -26,6 +26,18 @@ aidb recall why sqlite                      # decisions first, then everything e
 aidb overview
 ```
 
+### Decisions about a file
+
+```
+aidb record decision "Cap the buffer" --reason "Large files" --path src/buffer.rs
+aidb recall --path src/buffer.rs            # what was decided about this file
+aidb recall --path src                      # about a folder and what is in it
+aidb record amend 12 --path src/buffer.rs   # set the files of an earlier decision
+```
+
+Looking up a file also finds decisions about the folders that hold it. When git has renamed a file or a folder since the decision, both the old and the new name find it. A rename counts once it is committed.
+
+
 `aidb purge <id> --yes` removes the text of an event for good, for example a password. `aidb rebuild` works out the state again from the events.
 
 ## Connect it to Claude Code

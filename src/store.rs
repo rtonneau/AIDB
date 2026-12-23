@@ -414,7 +414,15 @@ fn apply(tx: &Connection, id: i64) -> Result<()> {
             target,
             change,
             reason,
-        } => correct(tx, *target, change, reason)?,
+        } => {
+            correct(tx, *target, change, reason)?;
+            if matches!(change, Change::Amend { .. }) && row.paths != "[]" {
+                tx.execute(
+                    "UPDATE entry SET paths = ?2 WHERE id = ?1",
+                    params![target, row.paths],
+                )?;
+            }
+        }
         Event::ProjectLinked { from } => {
             tx.execute(
                 "UPDATE project_link SET new_key = ?2 WHERE new_key = ?1",

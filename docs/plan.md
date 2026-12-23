@@ -22,6 +22,7 @@
 | `src/store.rs` | Schema, append, state, rebuild, purge |
 | `src/project.rs` | Project identity and reading git |
 | `src/recall.rs` | Search |
+| `src/paths.rs` | Files that decisions are about, and where git moved them |
 | `src/overview.rs` | One-page overview |
 | `src/report.rs` | Answers shared by the command line and the tools |
 | `src/hook.rs` | Session start and end, reminders |
@@ -42,6 +43,7 @@
 - [x] 6. Trial at 50, 500 and 5,000 events
 - [x] 7. Hooks, tools and `init`, tried with the real Claude Code program
 - [x] 8. Reminder to record decisions, and the secrets filter
+- [x] 9. Decisions linked to files
 
 ## Likely problems, each with a test
 
@@ -50,3 +52,4 @@
 3. Two sessions write at once: both writes must succeed.
 4. A search contains quotes, operators or only common words: it must not fail.
 5. A purged secret must not remain anywhere in the database files.
+6. A file is renamed after a decision about it: the decision must still be found.

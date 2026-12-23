@@ -3,6 +3,7 @@ pub mod hook;
 pub mod init;
 pub mod mcp;
 pub mod overview;
+pub mod paths;
 pub mod project;
 pub mod recall;
 pub mod reminder;
