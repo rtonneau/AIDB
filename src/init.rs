@@ -73,6 +73,9 @@ pub fn repo(dir: &Path, per_user: &Path) -> Result<()> {
          summaries: {}",
         copied.decisions, copied.notes, copied.corrections, copied.summaries
     );
+    if copied.steps > 0 {
+        println!("gps steps: {}", copied.steps);
+    }
     if copied.local_path > 0 {
         println!(
             "Entries that mention a local folder path, which will be published with the \

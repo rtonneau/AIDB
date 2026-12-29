@@ -15,10 +15,12 @@ use crate::event::{Change, Context, Event};
 use crate::secret;
 use crate::shared::{self, Repo};
 
-pub(crate) const SCHEMA_VERSION: i64 = 2;
+pub(crate) const SCHEMA_VERSION: i64 = 3;
 const SCHEMA: &str = include_str!("schema.sql");
 /// What version 2 added.
 const REMINDER: &str = include_str!("reminder.sql");
+/// What version 3 added.
+const DERIVED: &str = include_str!("derived.sql");
 pub(crate) const GUARD: &str = include_str!("guard.sql");
 pub(crate) const UNGUARD: &str = "DROP TRIGGER event_no_update; DROP TRIGGER event_no_delete;";
 
@@ -29,6 +31,8 @@ pub struct Store {
     pub(crate) db: Connection,
     /// The committed file, when `db` is the local file of a repo database.
     pub(crate) repo: Option<Repo>,
+    /// The file of `db`.
+    path: PathBuf,
 }
 
 /// A decision in force that a new one might replace.
@@ -83,7 +87,8 @@ impl Store {
         use_wal(&db)?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "secure_delete", "ON")?;
-        let mut store = Self { db, repo };
+        let path = path.to_owned();
+        let mut store = Self { db, repo, path };
         store.create_schema()?;
         Ok(store)
     }
@@ -91,10 +96,15 @@ impl Store {
     fn create_schema(&mut self) -> Result<()> {
         let tx = write(&mut self.db)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        // The local file of a repo database can be made again, so it needs no copy.
+        if self.repo.is_none() && (1..SCHEMA_VERSION).contains(&version) {
+            back_up(&self.path, version)?;
+        }
         match version {
             0 => {
                 tx.execute_batch(SCHEMA)?;
                 tx.execute_batch(REMINDER)?;
+                tx.execute_batch(DERIVED)?;
                 if self.repo.is_some() {
                     tx.execute_batch(shared::LOCAL)?;
                     shared::mark(&tx, shared::LOCAL_FILE)?;
@@ -104,6 +114,11 @@ impl Store {
             }
             1 => {
                 tx.execute_batch(REMINDER)?;
+                tx.execute_batch(DERIVED)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            2 => {
+                tx.execute_batch(DERIVED)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             SCHEMA_VERSION => {}
@@ -129,10 +144,9 @@ impl Store {
 
     /// Whether the event is published with a text that names a folder of this machine.
     pub(crate) fn mentions_folder(&self, event: &mut Event) -> bool {
-        self.repo.as_ref().is_some_and(|repo| {
-            let texts = event.texts();
-            texts.iter().any(|text| repo.mentions_folder(text))
-        })
+        self.repo
+            .as_ref()
+            .is_some_and(|repo| event.any_text(|text| repo.mentions_folder(text)))
     }
 
     /// The id that people see for a row number.
@@ -154,10 +168,38 @@ impl Store {
     ) -> Result<T> {
         // `then` reads through the same connection, so it is in this transaction.
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-        let row = append(&tx, self.repo.as_ref(), ctx, event)?;
+        let row = append(&tx, self.repo.as_ref(), ctx, event, None)?;
         let answer = then(self, row)?;
         tx.commit()?;
         Ok(answer)
+    }
+
+    /// The row of the event that the project has under this derived id.
+    pub(crate) fn find_derived(&self, project: &str, id: &str) -> Result<Option<i64>> {
+        if self.repo.is_some() {
+            return Ok(shared::find(&self.db, id)?);
+        }
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT id FROM event e WHERE derived_id = ?1
+                 AND coalesce((SELECT new_key FROM project_link WHERE old_key = e.project),
+                              e.project) = ?2",
+            )?
+            .query_row([id, project], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Adds an event under an id that comes from what it says. The caller holds the transaction
+    /// in which it saw that the id is free.
+    pub(crate) fn append_derived(
+        &self,
+        tx: &Transaction,
+        ctx: &Context,
+        event: &Event,
+        id: &str,
+    ) -> Result<i64> {
+        append(tx, self.repo.as_ref(), ctx, event, Some(id))
     }
 
     /// Adds the commits that the project doesn't have yet. Returns how many.
@@ -179,7 +221,13 @@ impl Store {
                     ..Context::default()
                 };
                 let title = commit.title.clone();
-                append(&tx, self.repo.as_ref(), &ctx, &Event::Commit { title })?;
+                append(
+                    &tx,
+                    self.repo.as_ref(),
+                    &ctx,
+                    &Event::Commit { title },
+                    None,
+                )?;
                 added += 1;
             }
         }
@@ -206,7 +254,7 @@ impl Store {
             ..Context::default()
         };
         let event = Event::ProjectLinked { from: old.into() };
-        append(&tx, self.repo.as_ref(), &ctx, &event)?;
+        append(&tx, self.repo.as_ref(), &ctx, &event, None)?;
         tx.commit()?;
         Ok(true)
     }
@@ -237,6 +285,24 @@ impl Store {
              remain on disk. Close it and run the purge again"
         );
         Ok(count)
+    }
+
+    /// Removes the copies that were made before schema upgrades, which can hold text that is
+    /// purged since. Gives those that there were.
+    pub fn remove_backups(&self) -> Result<Vec<PathBuf>> {
+        let mut removed = Vec::new();
+        for version in 1..SCHEMA_VERSION {
+            let backup = backup_path(&self.path, version);
+            match std::fs::remove_file(&backup) {
+                Ok(()) => removed.push(backup),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e)
+                        .with_context(|| format!("could not remove {}", backup.display()));
+                }
+            }
+        }
+        Ok(removed)
     }
 
     /// Removes what is left on disk of deleted text. Gives false when another program is in the
@@ -275,11 +341,48 @@ pub(crate) fn write(db: &mut Connection) -> Result<Transaction<'_>> {
     Ok(db.transaction_with_behavior(TransactionBehavior::Immediate)?)
 }
 
-fn append(tx: &Transaction, repo: Option<&Repo>, ctx: &Context, event: &Event) -> Result<i64> {
+fn append(
+    tx: &Transaction,
+    repo: Option<&Repo>,
+    ctx: &Context,
+    event: &Event,
+    derived: Option<&str>,
+) -> Result<i64> {
     match repo {
-        Some(repo) => repo.append(tx, ctx, event),
-        None => insert_event(tx, ctx, event, false),
+        Some(repo) => repo.append(tx, ctx, event, derived),
+        None => insert_event(tx, ctx, event, false, derived),
     }
+}
+
+fn backup_path(path: &Path, version: i64) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".v{version}.bak"));
+    name.into()
+}
+
+/// Copies the database before its schema is upgraded, because an older aidb refuses the new one.
+/// The caller holds the write lock, so the copy is of the old version.
+fn back_up(path: &Path, version: i64) -> Result<()> {
+    let backup = backup_path(path, version);
+    let failed = || {
+        format!(
+            "could not copy {} to {}, so it is not upgraded",
+            path.display(),
+            backup.display()
+        )
+    };
+    // One that is left from an upgrade that did not finish.
+    match std::fs::remove_file(&backup) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(failed),
+        _ => {}
+    }
+    // VACUUM can't run in the transaction of the caller, so a second connection reads.
+    let db = Connection::open(path).with_context(failed)?;
+    db.busy_timeout(PATIENCE)?;
+    let target = backup.to_str().with_context(failed)?;
+    db.execute("VACUUM INTO ?1", [target])
+        .with_context(failed)?;
+    Ok(())
 }
 
 /// Adds an event to the log and the state of one file.
@@ -288,6 +391,7 @@ pub(crate) fn insert_event(
     ctx: &Context,
     event: &Event,
     in_repo: bool,
+    derived: Option<&str>,
 ) -> Result<i64> {
     event.validate(ctx)?;
     let now = Timestamp::now();
@@ -306,8 +410,9 @@ pub(crate) fn insert_event(
     event.hide_secrets();
     let paths: Vec<String> = ctx.paths.iter().map(|path| secret::hide(path)).collect();
     tx.prepare_cached(
-        "INSERT INTO event (at, recorded_at, project, session, commit_sha, paths, kind, payload)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO event (at, recorded_at, project, session, commit_sha, paths, kind, payload,
+                            derived_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?
     .execute(params![
         utc(at),
@@ -318,6 +423,7 @@ pub(crate) fn insert_event(
         serde_json::to_string(&paths)?,
         event.kind(),
         serde_json::to_string(&event)?,
+        derived,
     ])?;
     let id = tx.last_insert_rowid();
     apply(tx, id)?;
@@ -451,7 +557,7 @@ fn check_target(db: &Connection, project: &str, event: &Event, in_repo: bool) ->
         ),
         _ => ensure!(
             kind == "decision" || kind == "note",
-            "#{target} is a {kind}, which can't be corrected"
+            "#{target} can't be corrected, because it is neither a decision nor a note"
         ),
     }
     Ok(())
@@ -580,6 +686,20 @@ fn apply(tx: &Connection, id: i64) -> Result<()> {
                     params![target, row.paths],
                 )?;
             }
+        }
+        Event::Activity(step) => {
+            let title = step.title(row.session.as_deref().unwrap_or_default());
+            insert(
+                tx,
+                id,
+                &row,
+                "activity",
+                None,
+                &title,
+                &step.body(),
+                None,
+                "done",
+            )?;
         }
         Event::ProjectLinked { from } => {
             tx.execute(

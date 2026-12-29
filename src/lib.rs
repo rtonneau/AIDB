@@ -1,4 +1,5 @@
 pub mod event;
+pub mod gps;
 pub mod hook;
 pub mod init;
 pub mod mcp;

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{Connection, MAIN_DB, OpenFlags, OptionalExtension, Params, Transaction, params};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::event::{Change, Context, Event};
@@ -288,6 +289,8 @@ pub(crate) struct Original {
     commit: Option<String>,
     paths: Vec<String>,
     event: Event,
+    /// The id that comes from what the event says, if it has one.
+    derived: Option<String>,
 }
 
 /// The authored events that the project of `dir` has in the per-user database at `db`, oldest
@@ -318,13 +321,16 @@ pub(crate) fn history(db: &Path, dir: &Path) -> Result<Vec<Original>> {
     let source = source.unchecked_transaction()?;
     let key = store::current_key(&source, &project.key)?;
     // The history under the path joins the project on its next use, so it belongs to it already.
-    let mut events = source.prepare(
-        "SELECT id, at, recorded_at, session, commit_sha, paths, payload FROM event e
-         WHERE kind IN ('decision', 'note', 'correction', 'session_summary', 'session_ended')
+    // Nothing is upgraded here, and before version 3 no event had an id of its own.
+    let derived = if version < 3 { "NULL" } else { "derived_id" };
+    let mut events = source.prepare(&format!(
+        "SELECT id, at, recorded_at, session, commit_sha, paths, payload, {derived} FROM event e
+         WHERE kind IN ('decision', 'note', 'correction', 'session_summary', 'session_ended',
+                        'activity')
            AND coalesce((SELECT new_key FROM project_link WHERE old_key = e.project), e.project)
                IN (?1, ?2)
          ORDER BY id",
-    )?;
+    ))?;
     let mut events = events.query([&key, &project.path])?;
     let mut originals = Vec::new();
     while let Some(row) = events.next()? {
@@ -345,6 +351,7 @@ pub(crate) fn history(db: &Path, dir: &Path) -> Result<Vec<Original>> {
             commit: row.get(4)?,
             paths,
             event,
+            derived: row.get(7)?,
         });
     }
     Ok(originals)
@@ -357,6 +364,7 @@ pub(crate) struct Copied {
     pub notes: usize,
     pub corrections: usize,
     pub summaries: usize,
+    pub steps: usize,
     /// Those with a text that names the checkout or the home folder.
     pub local_path: usize,
 }
@@ -432,9 +440,10 @@ pub(crate) fn add(store: &mut Store, originals: Vec<Original>) -> Result<Copied>
             Event::Decision { .. } => copied.decisions += 1,
             Event::Note { .. } => copied.notes += 1,
             Event::Correction { .. } => copied.corrections += 1,
+            Event::Activity(_) => copied.steps += 1,
             _ => copied.summaries += 1,
         }
-        if event.texts().iter().any(|text| repo.mentions_folder(text)) {
+        if event.any_text(|text| repo.mentions_folder(text)) {
             copied.local_path += 1;
         }
     }
@@ -802,8 +811,15 @@ pub(crate) fn scrub(store: &Store, patience: Duration) -> Result<bool> {
 }
 
 impl Repo {
-    /// Adds an event to the local file, and to the committed one when somebody wrote it.
-    pub(crate) fn append(&self, tx: &Transaction, ctx: &Context, event: &Event) -> Result<i64> {
+    /// Adds an event to the local file, and to the committed one when somebody wrote it. There its
+    /// id is `derived`, or a random one.
+    pub(crate) fn append(
+        &self,
+        tx: &Transaction,
+        ctx: &Context,
+        event: &Event,
+        derived: Option<&str>,
+    ) -> Result<i64> {
         // Changing it would part the session's events from each other.
         ensure!(
             ctx.session
@@ -814,14 +830,14 @@ impl Repo {
         match event {
             Event::SessionEnded { summary } if !summary.trim().is_empty() => {
                 let (summary, none) = (summary.clone(), String::new());
-                self.append(tx, ctx, &Event::SessionEnded { summary: none })?;
-                self.append(tx, ctx, &Event::SessionSummary { summary })
+                self.append(tx, ctx, &Event::SessionEnded { summary: none }, None)?;
+                self.append(tx, ctx, &Event::SessionSummary { summary }, None)
             }
             Event::SessionStarted
             | Event::SessionEnded { .. }
             | Event::Commit { .. }
             | Event::ProjectLinked { .. } => {
-                let row = store::insert_event(tx, ctx, event, true)?;
+                let row = store::insert_event(tx, ctx, event, true, None)?;
                 let id = match (event, &ctx.commit) {
                     (Event::Commit { .. }, Some(sha)) => {
                         sha.get(..COMMIT_ID).unwrap_or(sha).to_owned()
@@ -834,13 +850,14 @@ impl Repo {
             Event::Decision { .. }
             | Event::Note { .. }
             | Event::Correction { .. }
-            | Event::SessionSummary { .. } => {
+            | Event::SessionSummary { .. }
+            | Event::Activity(_) => {
                 // Files outside the project only mean something on this machine.
                 let mut ctx = ctx.clone();
                 // A prefix, as in @/home/me, can make a local folder look like a path inside.
                 ctx.paths.retain(|path| self.publishes(path));
-                let row = store::insert_event(tx, &ctx, event, true)?;
-                self.publish(tx, row, event)?;
+                let row = store::insert_event(tx, &ctx, event, true, None)?;
+                self.publish(tx, row, event, derived)?;
                 Ok(row)
             }
         }
@@ -848,8 +865,17 @@ impl Repo {
 
     /// Copies an event of the local file to the committed one, which is saved first: what is only
     /// there is found by the next `refresh`.
-    fn publish(&self, tx: &Transaction, row: i64, event: &Event) -> Result<()> {
-        let id = random_id(tx)?;
+    fn publish(
+        &self,
+        tx: &Transaction,
+        row: i64,
+        event: &Event,
+        derived: Option<&str>,
+    ) -> Result<()> {
+        let id = match derived {
+            Some(id) => id.to_owned(),
+            None => random_id(tx)?,
+        };
         let payload: String =
             tx.query_row("SELECT payload FROM event WHERE id = ?1", [row], |r| {
                 r.get(0)
@@ -1000,6 +1026,9 @@ fn random_id(db: &Connection) -> Result<String> {
 /// The id of a copied event. It comes from what a purge doesn't change, so that every copy of
 /// one event has the same id.
 fn derived_id(original: &Original) -> Result<String> {
+    if let Some(id) = &original.derived {
+        return Ok(id.clone());
+    }
     let parts = (
         original.row,
         &original.at,
@@ -1007,7 +1036,12 @@ fn derived_id(original: &Original) -> Result<String> {
         &original.session,
         &original.commit,
     );
-    Ok(short_id(fingerprint(&serde_json::to_string(&parts)?)))
+    derived(&parts)
+}
+
+/// An id that comes from what it is given, the same in every version of aidb.
+pub(crate) fn derived(parts: &impl Serialize) -> Result<String> {
+    Ok(short_id(fingerprint(&serde_json::to_string(parts)?)))
 }
 
 /// FNV-1a. Not the hasher of the standard library, because every version of aidb must give the

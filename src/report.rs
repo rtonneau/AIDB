@@ -47,12 +47,16 @@ impl Recorded {
     /// Follows the answer when a text will show others a folder of this machine.
     pub(crate) fn warning(&self) -> &'static str {
         if self.local_path {
-            ". A text mentions a local folder path, which will be published with the committed file"
+            LOCAL_PATH_WARNING
         } else {
             ""
         }
     }
 }
+
+/// Follows an answer when a committed text names the checkout or the home folder.
+pub(crate) const LOCAL_PATH_WARNING: &str =
+    ". A text mentions a local folder path, which will be published with the committed file";
 
 /// The version of the JSON that commands print. See docs/json.md.
 const SCHEMA_VERSION: u32 = 2;
@@ -83,7 +87,7 @@ pub struct Recalled {
     pub truncated: bool,
 }
 
-/// One decision, note or commit.
+/// One decision, note, commit or gps step.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {

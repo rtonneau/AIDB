@@ -541,7 +541,10 @@ fn a_database_from_version_1_is_upgraded() {
         .unwrap();
     let outside = old.outside();
     outside
-        .execute_batch("DROP TABLE reminder; PRAGMA user_version = 1;")
+        .execute_batch(
+            "DROP TABLE reminder; DROP INDEX event_derived;
+             ALTER TABLE event DROP COLUMN derived_id; PRAGMA user_version = 1;",
+        )
         .unwrap();
     let mut store = Store::open(&old.dir.path().join("aidb.db")).unwrap();
     assert!(store.overview("p").unwrap().contains("Kept"));

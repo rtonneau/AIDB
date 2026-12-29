@@ -13,6 +13,7 @@ use crate::store::Store;
 pub const MAX_CHARS: usize = 4_000;
 const MAX_TITLE: usize = 100;
 const MAX_PERIODS: usize = 8;
+const MAX_SESSIONS: usize = 5;
 const MAX_LATEST: usize = 8;
 const MAX_REPLACED: usize = 5;
 const MAX_OPEN: usize = 6;
@@ -29,6 +30,8 @@ pub struct Overview {
     /// Months when the history is within one year, otherwise years. Newest first.
     pub periods: Vec<Period>,
     pub last_session: Option<LastSession>,
+    /// The gps sessions that are not finished, the one with the newest step first.
+    pub gps_sessions: Vec<GpsSession>,
     pub latest: Vec<Latest>,
     pub decisions_in_force: Vec<InForce>,
     pub not_in_force: Vec<NotInForce>,
@@ -53,6 +56,14 @@ pub struct Period {
 pub struct LastSession {
     pub at: String,
     pub summary: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GpsSession {
+    pub session: String,
+    /// As of its latest step, which `at` is the time of.
+    pub phase: String,
+    pub at: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -130,7 +141,20 @@ impl Store {
             .collect();
         section(&mut top, "Last session", &summary);
 
-        let latest: Vec<_> = self
+        let sessions = self.gps_sessions(project)?;
+        let lines = sessions
+            .iter()
+            .take(MAX_SESSIONS)
+            .map(|s| format!("- {}: {}", clip(&s.session, 60), clip(&s.phase, 20)))
+            .collect();
+        counted_section(
+            &mut top,
+            "gps sessions not finished",
+            sessions.len() as i64,
+            lines,
+        );
+
+        let mut latest: Vec<_> = self
             .latest(project)?
             .iter()
             .map(|l| {
@@ -142,7 +166,6 @@ impl Store {
                 format!("- {} {kind}{}", day(&l.at), clip(&l.title, MAX_TITLE))
             })
             .collect();
-        section(&mut top, "Latest", &latest);
 
         let mut bottom = String::new();
         let old = self.not_in_force(project, Some(MAX_REPLACED))?;
@@ -174,9 +197,17 @@ impl Store {
             open,
         );
 
-        let room = MAX_CHARS.saturating_sub(top.chars().count() + bottom.chars().count());
-        let decisions = decisions(&self.in_force(project)?, room)?;
-        Ok(format!("{top}{decisions}{bottom}"))
+        let in_force = self.in_force(project)?;
+        // When everything together is too long, the latest entries give way, the oldest first.
+        loop {
+            let mut head = top.clone();
+            section(&mut head, "Latest", &latest);
+            let room = MAX_CHARS.saturating_sub(head.chars().count() + bottom.chars().count());
+            let out = format!("{head}{}{bottom}", decisions(&in_force, room)?);
+            if out.chars().count() <= MAX_CHARS || latest.pop().is_none() {
+                return Ok(out);
+            }
+        }
     }
 
     /// The same sections as `overview`, with nothing left out or shortened.
@@ -188,6 +219,7 @@ impl Store {
             events,
             periods,
             last_session: self.last_session(project)?,
+            gps_sessions: self.gps_sessions(project)?,
             latest: self.latest(project)?,
             decisions_in_force: self.in_force(project)?,
             not_in_force: self.not_in_force(project, None)?,
@@ -247,9 +279,39 @@ impl Store {
         Ok(sessions.into_iter().next())
     }
 
+    /// Sessions that no step says are finished.
+    fn gps_sessions(&self, project: &str) -> Result<Vec<GpsSession>> {
+        self.rows(
+            "SELECT session, phase, at FROM (
+                 SELECT e.session, e.at, json_extract(v.payload, '$.phase') AS phase,
+                        json_extract(v.payload, '$.at') AS time,
+                        row_number() OVER (PARTITION BY e.session
+                                           ORDER BY json_extract(v.payload, '$.at') DESC,
+                                                    e.id DESC) AS newest,
+                        max(json_extract(v.payload, '$.event') = 'session_finished'
+                            OR json_extract(v.payload, '$.phase') = 'finished')
+                            OVER (PARTITION BY e.session) AS finished
+                 FROM entry e JOIN event v ON v.id = e.id
+                 WHERE e.project = ?1 AND e.kind = 'activity')
+             WHERE newest = 1 AND NOT finished
+             ORDER BY time DESC, session",
+            [project],
+            |r| {
+                Ok(GpsSession {
+                    session: r.get(0)?,
+                    phase: r.get(1)?,
+                    at: r.get(2)?,
+                })
+            },
+        )
+    }
+
+    /// The newest entries, without the steps of tickets, which would crowd out the rest.
     fn latest(&self, project: &str) -> Result<Vec<Latest>> {
         self.rows(
-            "SELECT id, at, kind, title FROM entry WHERE project = ?1
+            "SELECT id, at, kind, title FROM entry e WHERE project = ?1
+               AND NOT (kind = 'activity' AND EXISTS (SELECT 1 FROM event v WHERE v.id = e.id
+                   AND json_extract(v.payload, '$.detail.ticket') IS NOT NULL))
              ORDER BY at DESC, id DESC LIMIT ?2",
             params![project, MAX_LATEST as i64],
             |r| {

@@ -10,7 +10,7 @@ use aidb::paths::Checkout;
 use aidb::project::{self, Project};
 use aidb::report::{Ask, to_json};
 use aidb::store::{Id, Store, default_path};
-use aidb::{hook, init, mcp, shared};
+use aidb::{gps, hook, init, mcp, shared};
 
 /// Local project memory: history and decisions in one SQLite database.
 #[derive(Parser)]
@@ -51,6 +51,9 @@ enum Cmd {
     },
     /// Show the project on one page.
     Overview,
+    /// Keep what gps does with the project's memory.
+    #[command(subcommand)]
+    Gps(Gps),
     /// Add the git commits that are not recorded yet.
     Sync,
     /// Recalculate the state from the event log.
@@ -88,6 +91,12 @@ enum Cmd {
     /// Handle a Claude Code event. Claude Code runs this itself.
     #[command(hide = true)]
     Hook { event: hook::Moment },
+}
+
+#[derive(Subcommand)]
+enum Gps {
+    /// Store one gps step, given as JSON on standard input. See docs/gps.md.
+    Record,
 }
 
 /// What `sync --json` prints.
@@ -237,6 +246,10 @@ fn main() -> Result<()> {
         // Before anything is opened: the per-user database stays as it is.
         Cmd::Init { repo: true, .. } => return init::repo(&cli.dir, &path),
         Cmd::Mcp => return mcp::serve(path),
+        Cmd::Gps(Gps::Record) => {
+            println!("{}", gps::record(&path, &cli.dir, &text("-".into())?)?);
+            return Ok(());
+        }
         Cmd::Hook { event } => {
             print!("{}", hook::run(&path, event, std::io::stdin())?);
             return Ok(());
@@ -319,6 +332,12 @@ fn main() -> Result<()> {
                 store.name(id)?
             );
             println!("Removed the text of {} events", store.purge(id)?);
+            for backup in store.remove_backups()? {
+                println!(
+                    "Deleted {}, the copy from before a schema upgrade, which can hold the text",
+                    backup.display()
+                );
+            }
             if shared::local_path(&cli.dir).is_some() {
                 println!(
                     "Commit .work/aidb/aidb.db to share this. The git history still holds the \
@@ -331,7 +350,7 @@ fn main() -> Result<()> {
             let (_, added) = project::sync(&mut store, &cli.dir)?;
             println!("Added {added} commits to the history");
         }
-        Cmd::Merge { .. } | Cmd::Path | Cmd::Mcp | Cmd::Hook { .. } => {
+        Cmd::Merge { .. } | Cmd::Path | Cmd::Mcp | Cmd::Gps(_) | Cmd::Hook { .. } => {
             unreachable!("handled above")
         }
     }
