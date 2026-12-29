@@ -163,6 +163,30 @@
         "ticket": "03-spec-links",
         "commit": "777e526"
       }
+    },
+    {
+      "at": "2026-12-29T21:49:30.321Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/04-read-specs.md",
+        "03-implement/04-read-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-read-specs"
+      }
+    },
+    {
+      "at": "2026-12-29T22:12:55.658Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/04-read-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-read-specs",
+        "commit": "ceefabb"
+      }
     }
   ],
   "start_commit": "557da56530dbe75fc6ebfbd236986925b9ac4e34",
