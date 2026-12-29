@@ -802,6 +802,8 @@ fn what_comes_from_a_spec_can_not_be_corrected_by_hand() {
     assert_eq!(repo.events(), before);
 }
 
+// scenario: recall/three lists
+// scenario: recall/limit of each list
 #[test]
 fn recall_lists_requirements_apart_and_the_ones_in_force_first() {
     let repo = Repo::new();

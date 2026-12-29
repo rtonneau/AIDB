@@ -1,4 +1,4 @@
-use std::io::Write as _;
+use std::io::{BufRead as _, Write as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -133,6 +133,10 @@ impl Cli {
 }
 
 // scenario: decisions-and-notes/record a decision
+// scenario: recall/nothing found
+// scenario: recall/all projects
+// scenario: recall/replaced decision
+// scenario: overview/empty project
 #[test]
 fn record_replace_and_recall() {
     let cli = Cli::new();
@@ -170,6 +174,8 @@ fn record_replace_and_recall() {
     assert!(found.contains("Nothing found"));
     let (_, found) = cli.run_in(elsewhere.path(), &["recall", "--all", "postgres"]);
     assert!(found.contains("Use Postgres"));
+    let project = cli.repo.path().file_name().unwrap().to_str().unwrap();
+    assert!(found.contains(&format!("/{project}\n")), "{found}");
 }
 
 #[test]
@@ -288,6 +294,8 @@ fn the_tools_record_correct_and_recall() {
 
 // scenario: decisions-and-notes/replace while recording
 // scenario: decisions-and-notes/already replaced
+// scenario: claude-tools/forms of an id
+// scenario: claude-tools/unknown id
 #[test]
 fn an_id_is_given_as_text_or_as_a_number() {
     let cli = Cli::new();
@@ -475,6 +483,7 @@ fn a_recorded_decision_keeps_the_reminder_away() {
     assert_eq!(cli.remind("PostToolUse"), "");
 }
 
+// scenario: secret-filtering/caller is told
 #[test]
 fn secrets_are_left_out_and_the_answer_says_so() {
     let cli = Cli::new();
@@ -522,6 +531,11 @@ fn init_updates_the_hooks_of_an_older_version() {
     assert_eq!(new, current);
 }
 
+// scenario: file-links/absolute or relative path
+// scenario: file-links/more than the limit
+// scenario: file-links/across all projects
+// scenario: file-links/file name in a query
+// scenario: claude-tools/recall without question
 #[test]
 fn a_decision_is_found_by_its_file_and_folder() {
     let cli = Cli::new();
@@ -569,8 +583,22 @@ fn a_decision_is_found_by_its_file_and_folder() {
     // From a subfolder, a path is relative to it.
     let (_, text) = cli.run_in(&cli.repo.path().join("src"), &["recall", "--path", "ui.rs"]);
     assert!(text.contains("Dark theme"), "{text}");
+    let args = [
+        "record",
+        "finding",
+        "Slow draw",
+        "--path",
+        "ui.rs",
+        "--path",
+        "../docs",
+    ];
+    assert!(cli.run_in(&cli.repo.path().join("src"), &args).0);
+    let text = cli.run(&["recall", "draw"]);
+    assert!(text.contains("Files: src/ui.rs, docs (not"), "{text}");
 }
 
+// scenario: file-links/old or new name
+// scenario: file-links/deleted file
 #[test]
 fn a_decision_follows_files_that_git_moved() {
     let cli = Cli::new();
@@ -600,6 +628,8 @@ fn a_decision_follows_files_that_git_moved() {
         text.contains("Files: src/old name é.rs (now src/new.rs)"),
         "{text}"
     );
+    let old = cli.run(&["recall", "--path", "src/old name é.rs"]);
+    assert_eq!(old, text);
     let text = cli.run(&["recall", "--path", "core/two.rs"]);
     assert!(text.contains("Files: lib (now core)"), "{text}");
     assert!(cli.run(&["recall", "new.rs"]).contains("About the file"));
@@ -1019,5 +1049,137 @@ fn processes_can_write_at_the_same_time() {
     let found = cli.run(&["recall", "from", "--limit", "10"]);
     for process in 0..6 {
         assert!(found.contains(&format!("From {process}")), "{found}");
+    }
+}
+
+// scenario: file-links/order of results
+#[test]
+fn what_holds_about_exactly_a_path_comes_first() {
+    let cli = Cli::new();
+    cli.write("src/a.rs", "a");
+    let decide = |title: &str, path: &str| {
+        cli.run(&[
+            "record", "decision", title, "--reason", "Why", "--path", path,
+        ]);
+    };
+    decide("Exact", "src/a.rs");
+    decide("Folder", "src");
+    decide("Exact and withdrawn", "src/a.rs");
+    decide("Exact and replaced", "src/a.rs");
+    decide("Elsewhere", "docs");
+    cli.run(&["record", "withdraw", "3", "--reason", "Gone"]);
+    cli.run(&["record", "replace", "4", "--by", "5"]);
+    let found = json_of(&cli, &["recall", "--path", "src/a.rs", "--json"]);
+    let entries = found["decisions"].as_array().unwrap().iter();
+    let ids: Vec<_> = entries.map(|entry| entry["id"].as_str().unwrap()).collect();
+    assert_eq!(ids[..2], ["1", "2"]);
+    let mut past = ids[2..].to_vec();
+    past.sort_unstable();
+    assert_eq!(past, ["3", "4"]);
+}
+
+// scenario: claude-tools/replace without the newer number
+// scenario: claude-tools/summary without session
+#[test]
+fn a_tool_refuses_a_call_that_lacks_what_it_needs() {
+    let cli = Cli::new();
+    cli.run(&["record", "decision", "Use Postgres", "--reason", "Known"]);
+    let before = json_of(&cli, &["overview", "--json"]);
+    let answers = cli.tools(&[
+        (
+            "correct",
+            json!({ "id": 1, "action": "replace", "reason": "Simpler" }),
+        ),
+        (
+            "record",
+            json!({ "kind": "session_summary", "body": "Chose Postgres" }),
+        ),
+    ]);
+    assert!(answers.iter().all(|(_, error)| *error), "{answers:?}");
+    assert!(answers[0].0.contains("in by"), "{answers:?}");
+    assert!(answers[1].0.contains("needs a session id"), "{answers:?}");
+    assert_eq!(json_of(&cli, &["overview", "--json"]), before);
+}
+
+// scenario: claude-tools/large limit
+#[test]
+fn the_recall_tool_gives_at_most_50_of_a_sort() {
+    let cli = Cli::new();
+    let mut store = aidb::store::Store::open(&cli.home.path().join("new folder/aidb.db")).unwrap();
+    let project = aidb::project::Project::find(cli.repo.path()).unwrap();
+    let ctx = aidb::event::Context {
+        project: project.key,
+        ..Default::default()
+    };
+    for number in 0..55 {
+        let note = aidb::event::Event::Note {
+            note_type: aidb::event::NoteType::Finding,
+            title: format!("Zebra {number}"),
+            body: String::new(),
+            topic: None,
+        };
+        store.append(&ctx, &note).unwrap();
+    }
+    drop(store);
+    let answer = &cli.tools(&[("recall", json!({ "query": "zebra", "limit": 1000 }))])[0].0;
+    assert_eq!(answer.matches(" Zebra ").count(), 50, "{answer}");
+}
+
+// scenario: claude-tools/nothing stays locked
+#[test]
+fn the_server_closes_the_database_after_each_call() {
+    let cli = Cli::new();
+    let mut child = cli
+        .command(cli.repo.path(), &["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut ask = |message: Value| {
+        writeln!(input, "{message}").unwrap();
+    };
+    ask(
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": { "name": "test", "version": "1" } } }),
+    );
+    lines.next().unwrap().unwrap();
+    ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let db = cli.home.path().join("new folder/aidb.db");
+    for id in 2..4 {
+        let note = json!({ "kind": "finding", "title": format!("Call {id}") });
+        ask(
+            json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+            "name": "record", "arguments": note } }),
+        );
+        let answer: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(answer["id"], id, "{answer}");
+        assert_ne!(answer["result"]["isError"], true, "{answer}");
+        // SQLite removes this file when the last program closes the database.
+        assert!(db.exists() && !db.with_extension("db-wal").exists());
+    }
+    assert!(child.try_wait().unwrap().is_none(), "the server still runs");
+    drop(ask);
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+// scenario: secret-filtering/paths and commits
+#[test]
+fn secrets_in_a_path_or_a_commit_title_are_hidden() {
+    let cli = Cli::new();
+    let secret = format!("ghp_{}", "a1B2".repeat(10));
+    cli.commit(&format!("Add key {secret}"));
+    cli.run(&["sync"]);
+    let path = format!("keys/{secret}");
+    cli.run(&["record", "finding", "Key file", "--path", &path]);
+    let found = cli.run(&["recall", "key"]);
+    assert!(found.contains("Add key [private]"), "{found}");
+    assert!(found.contains("Files: keys/[private]"), "{found}");
+    for file in std::fs::read_dir(cli.home.path().join("new folder")).unwrap() {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("ghp_"));
     }
 }

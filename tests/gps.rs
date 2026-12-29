@@ -696,6 +696,7 @@ fn the_overview_names_unfinished_sessions_and_leaves_ticket_steps_out() {
     assert!(!text.contains("gps ticket_started"), "{text}");
 }
 
+// scenario: secret-filtering/field names of a step
 #[test]
 fn secrets_in_any_field_are_hidden() {
     let secret = |n: u32| format!("ghp_{}{n:02}", "a1B2".repeat(10));

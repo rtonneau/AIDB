@@ -435,6 +435,7 @@ fn commits_are_added_once_per_project() {
     );
 }
 
+// scenario: recall/operators in a query
 #[test]
 fn any_text_is_a_valid_search() {
     let mut db = db();
@@ -481,6 +482,7 @@ fn a_new_decision_points_at_related_ones() {
     );
 }
 
+// scenario: overview/many decisions
 #[test]
 fn the_overview_fits_and_counts_what_it_leaves_out() {
     for count in [1, 5, 40, 2_000] {
@@ -525,6 +527,9 @@ fn the_overview_fits_and_counts_what_it_leaves_out() {
             let last = section.lines().last().unwrap();
             let hidden: usize = last[2..].split(' ').next().unwrap().parse().unwrap();
             assert_eq!(shown + hidden, total);
+            let first = section.lines().nth(1).unwrap();
+            assert!(first.contains(&format!(": {} é", count - 1)), "{first}");
+            assert!(last.contains("recall: a-rather-long-top"), "{last}");
             assert!(shown > 0);
         }
     }
@@ -785,4 +790,23 @@ fn a_session_keeps_its_last_summary_and_can_go_on_after_its_end() {
     assert_eq!(add(summary("Then this")), (last(), false));
     assert_eq!(add(end()), (last(), true));
     assert_eq!(add(Event::SessionStarted), (last(), false));
+}
+
+// scenario: recall/common words
+// scenario: recall/only common words
+#[test]
+fn common_words_count_only_when_there_are_no_others() {
+    let mut db = db();
+    for title in ["What we do with a cache", "Use SQLite"] {
+        db.store.append(&ctx("p"), &decision(title, None)).unwrap();
+    }
+    let titles = |query: &str| -> Vec<String> {
+        let hits = db.store.recall(Some("p"), query, Scope::Decisions, 5);
+        hits.unwrap().into_iter().map(|hit| hit.title).collect()
+    };
+    assert_eq!(titles("what do we do with sqlite?"), ["Use SQLite"]);
+    assert_eq!(
+        titles("what do we do with it?"),
+        ["What we do with a cache"]
+    );
 }
