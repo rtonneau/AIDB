@@ -17,6 +17,9 @@ const GUIDE: &str = include_str!("guide.md");
 /// What git must not track of a repo database. The first also covers the journals of the local
 /// file and what is about to replace the committed one.
 const IGNORED: [&str; 2] = [".work/aidb/local.db*", ".work/aidb/aidb.db-journal"];
+/// How git treats the committed file: it never changes line endings in it, and merges it with
+/// `aidb merge`.
+const ATTRIBUTES: [&str; 1] = [".work/aidb/aidb.db -text -filter merge=aidb"];
 const NEW_SESSION: &str =
     "Start a new Claude Code session here, and approve the aidb server when it asks";
 
@@ -87,6 +90,9 @@ pub fn repo(dir: &Path, per_user: &Path) -> Result<()> {
 
 pub fn undo(dir: &Path) -> Result<()> {
     apply(dir, false, false)?;
+    if shared::unset_driver(dir)? {
+        println!("git configuration: the merge driver of aidb is removed");
+    }
     if shared::local_path(dir).is_some() {
         println!(".work/aidb/: left in place, so this project still keeps its memory there");
     }
@@ -143,7 +149,12 @@ fn apply(dir: &Path, add: bool, repo: bool) -> Result<()> {
         Edit::text(guide, |old| guide_text(old, add))?,
     ];
     if repo {
-        edits.push(Edit::text(top.join(".gitignore"), |old| Ok(ignore(old)))?);
+        for (name, lines) in [
+            (".gitignore", &IGNORED[..]),
+            (".gitattributes", &ATTRIBUTES),
+        ] {
+            edits.push(Edit::text(top.join(name), |old| Ok(add_lines(old, lines)))?);
+        }
     }
     for edit in edits {
         edit.write(&top)?;
@@ -308,10 +319,10 @@ fn guide_text(old: &str, add: bool) -> Result<String> {
 }
 
 /// Adds the lines that are not there yet.
-fn ignore(old: &str) -> String {
+fn add_lines(old: &str, lines: &[&str]) -> String {
     let newline = if old.contains("\r\n") { "\r\n" } else { "\n" };
     let mut new = old.to_owned();
-    for line in IGNORED {
+    for &line in lines {
         if old.lines().any(|there| there.trim_end() == line) {
             continue;
         }

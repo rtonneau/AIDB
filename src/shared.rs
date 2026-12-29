@@ -4,11 +4,13 @@
 //! and a copy of those events, with the state worked out from both. It can be deleted: only the
 //! start and end times of sessions are then lost.
 
-use std::collections::HashMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
@@ -36,6 +38,10 @@ const COMMIT_ID: usize = 12;
 const UNSAVED: &str = "local.db-";
 /// Where a payload names another event.
 const LINKS: [&str; 3] = ["/replaces", "/target", "/change/by"];
+/// The setting of git that names the program which merges the committed file. `.gitattributes`
+/// refers to it, and every clone needs its own.
+const DRIVER: &str = "merge.aidb.driver";
+const DRIVER_COMMAND: &str = "aidb merge %O %A %B";
 
 /// The committed file that a store writes to.
 pub(crate) struct Repo {
@@ -74,6 +80,9 @@ pub fn open(db: &Path, dir: &Path) -> Result<Store> {
         folders,
     };
     let mut store = Store::open_with(&local, Some(repo))?;
+    if let Err(error) = set_driver(&mut store, dir) {
+        eprintln!("aidb: git can't merge the repo database yet: {error:#}");
+    }
     refresh(&mut store, &file, &project.key)?;
     // Nobody asked for this one, so it doesn't wait long. The next use tries again.
     if !scrub(&store, Duration::from_secs(1))? {
@@ -93,6 +102,46 @@ pub fn open(db: &Path, dir: &Path) -> Result<Store> {
             .execute("UPDATE progress SET commits_read = 1", [])?;
     }
     Ok(store)
+}
+
+/// Tells git how to merge the committed file, unless it knows a way.
+fn set_driver(store: &mut Store, dir: &Path) -> Result<()> {
+    if project::git(dir, &["config", "--get", DRIVER]).is_some()
+        || project::git(dir, &["rev-parse", "--git-dir"]).is_none()
+    {
+        return Ok(());
+    }
+    // One session at a time, because git refuses a second writer.
+    let _lock = store::write(&mut store.db)?;
+    git_config(dir, &[DRIVER, DRIVER_COMMAND])
+}
+
+/// Takes out what `set_driver` did. Gives whether there was something.
+pub(crate) fn unset_driver(dir: &Path) -> Result<bool> {
+    // A value that somebody else wrote stays.
+    let there = project::git(dir, &["config", "--local", "--get", DRIVER])
+        .is_some_and(|value| value.trim() == DRIVER_COMMAND);
+    if there {
+        git_config(dir, &["--unset-all", DRIVER])?;
+    }
+    Ok(there)
+}
+
+/// Changes the settings of the repository.
+fn git_config(dir: &Path, args: &[&str]) -> Result<()> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["config", "--local"])
+        .args(args)
+        .output()
+        .context("could not run git")?;
+    ensure!(
+        out.status.success(),
+        "could not change {DRIVER} in the git configuration: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(())
 }
 
 pub(crate) fn mark(db: &Connection, file: i64) -> rusqlite::Result<()> {
@@ -129,13 +178,96 @@ pub fn create(dir: &Path) -> Result<()> {
         Committed::read(&path)?;
         return Ok(());
     }
+    let (bytes, db) = (None, empty()?);
+    Committed { path, bytes, db }.save()
+}
+
+/// A committed file without events, in memory.
+fn empty() -> Result<Connection> {
     let db = Connection::open_in_memory()?;
     db.execute_batch(SCHEMA)?;
     db.execute_batch(GUARD)?;
     db.pragma_update(None, "user_version", VERSION)?;
     mark(&db, COMMITTED_FILE)?;
-    let bytes = None;
-    Committed { path, bytes, db }.save()
+    Ok(db)
+}
+
+/// Writes the events of both versions of a committed file over `ours`. Nothing depends on which
+/// one is `ours`, so that all clones end up with the same file.
+pub fn merge(base: &Path, ours: &Path, theirs: &Path) -> Result<()> {
+    // Events are never deleted, so the version that both come from adds nothing. It is empty when
+    // each side made its own file.
+    let base_size = std::fs::metadata(base)
+        .with_context(|| format!("could not read {}", base.display()))?
+        .len();
+    if base_size > 0 {
+        Committed::read(base)?.check_pages()?;
+    }
+    let mut ours = Committed::read(ours)?;
+    let theirs = Committed::read(theirs)?;
+    let mut events = BTreeMap::new();
+    for side in [&ours, &theirs] {
+        side.check_pages()?;
+        let mut rows = side.db.prepare(
+            "SELECT id, seq, purged, recorded_at, at, session, commit_sha, paths, kind, payload
+             FROM event",
+        )?;
+        let mut rows = rows.query([])?;
+        while let Some(row) = rows.next()? {
+            let (id, seq): (String, i64) = (row.get(0)?, row.get(1)?);
+            // The smallest of these is the version that stays.
+            let version = (
+                !row.get::<_, bool>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+            );
+            match events.entry(id) {
+                Entry::Vacant(new) => {
+                    new.insert((seq, version));
+                }
+                Entry::Occupied(mut known) => {
+                    let known = known.get_mut();
+                    // With the lower number of the two, an event still comes after those that it
+                    // names, also when only one side has it.
+                    known.0 = known.0.min(seq);
+                    if version < known.1 {
+                        known.1 = version;
+                    }
+                }
+            }
+        }
+    }
+    // A new file, because the pages of the old ones can hold text that is purged.
+    let merged = empty()?;
+    for (id, (seq, version)) in events {
+        let (kept, recorded_at, at, session, commit, paths, kind, payload) = version;
+        merged.execute(
+            "INSERT INTO event (id, seq, at, recorded_at, session, commit_sha, paths, kind,
+                                payload, purged)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                id,
+                seq,
+                at,
+                recorded_at,
+                session,
+                commit,
+                paths,
+                kind,
+                payload,
+                !kept
+            ],
+        )?;
+    }
+    // One side can have corrected what the other one purged.
+    redact(&merged, None)?;
+    ours.db = merged;
+    ours.save()
 }
 
 /// Refuses a committed file in the checkout that can't be used.
@@ -375,9 +507,19 @@ impl Committed {
         })
     }
 
+    /// Refuses a damaged file, which could otherwise pass for one with fewer events.
+    fn check_pages(&self) -> Result<()> {
+        let found: String = self
+            .db
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+            .with_context(|| format!("could not read {}", self.path.display()))?;
+        ensure!(found == "ok", "{} is damaged: {found}", self.path.display());
+        Ok(())
+    }
+
     /// Puts what is in memory in the place of the file, in one step. Nothing is left halfway when
     /// this stops. Only one session at a time does this, because it holds the lock of the local
-    /// file.
+    /// file. A merge doesn't: git gives it a copy, and a change in between is refused below.
     fn save(&mut self) -> Result<()> {
         let (path, old) = (&self.path, &self.bytes);
         // Next to it, because a file can't be renamed to another disk.
@@ -434,7 +576,10 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     let bytes = patiently(|| std::fs::read(path))
         .with_context(|| format!("could not read {}", path.display()))?;
     for kind in ["journal", "wal"] {
-        let journal = path.with_file_name(format!("aidb.db-{kind}"));
+        // Git merges copies with other names.
+        let mut journal = path.as_os_str().to_owned();
+        journal.push(format!("-{kind}"));
+        let journal = PathBuf::from(journal);
         // SQLite empties a journal, or writes zeros at its start, when it is done with it.
         let in_use = match std::fs::read(&journal) {
             Ok(old) => old.first().is_some_and(|b| *b != 0),

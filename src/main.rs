@@ -62,6 +62,14 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Write the events of two versions of a repo database over the second file. Git runs this
+    /// itself.
+    Merge {
+        /// The version that both come from. Can be an empty file.
+        base: PathBuf,
+        ours: PathBuf,
+        theirs: PathBuf,
+    },
     /// Show where the database is.
     Path,
     /// Connect this project to Claude Code.
@@ -212,6 +220,10 @@ fn main() -> Result<()> {
             ),
         "--json works with record, recall, sync and overview"
     );
+    // Needs no database but the ones it is given.
+    if let Cmd::Merge { base, ours, theirs } = &cli.command {
+        return shared::merge(base, ours, theirs);
+    }
     let path = match cli.db {
         Some(path) => path,
         None => default_path()?,
@@ -319,7 +331,9 @@ fn main() -> Result<()> {
             let (_, added) = project::sync(&mut store, &cli.dir)?;
             println!("Added {added} commits to the history");
         }
-        Cmd::Path | Cmd::Mcp | Cmd::Hook { .. } => unreachable!("handled above"),
+        Cmd::Merge { .. } | Cmd::Path | Cmd::Mcp | Cmd::Hook { .. } => {
+            unreachable!("handled above")
+        }
     }
     Ok(())
 }

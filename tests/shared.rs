@@ -32,7 +32,15 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
+        let (ok, out, error) = self.try_git(args);
+        assert!(ok, "{args:?}: {out} {error}");
+        out
+    }
+
+    fn try_git(&self, args: &[&str]) -> (bool, String, String) {
         let out = Command::new("git")
+            // Git starts aidb to merge.
+            .env("PATH", path_with_aidb())
             .arg("-C")
             .arg(&self.checkout)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
@@ -40,8 +48,11 @@ impl Repo {
             .args(args)
             .output()
             .unwrap();
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        (
+            out.status.success(),
+            String::from_utf8(out.stdout).unwrap().trim().to_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
     }
 
     fn commit(&self, title: &str) {
@@ -86,11 +97,8 @@ impl Repo {
 
     fn try_run(&self, args: &[&str], input: &str) -> (bool, String, String) {
         // `init` looks for aidb on the PATH.
-        let exe = Path::new(env!("CARGO_BIN_EXE_aidb"));
-        let mut path = vec![exe.parent().unwrap().to_path_buf()];
-        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-        let mut child = Command::new(exe)
-            .env("PATH", std::env::join_paths(path).unwrap())
+        let mut child = Command::new(env!("CARGO_BIN_EXE_aidb"))
+            .env("PATH", path_with_aidb())
             .args(args)
             .current_dir(&self.checkout)
             .env("AIDB_PATH", self.per_user())
@@ -173,6 +181,13 @@ impl Repo {
         }
         (overview, found)
     }
+}
+
+fn path_with_aidb() -> std::ffi::OsString {
+    let exe = Path::new(env!("CARGO_BIN_EXE_aidb"));
+    let mut path = vec![exe.parent().unwrap().to_path_buf()];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    std::env::join_paths(path).unwrap()
 }
 
 /// Reads one column of every row.
@@ -1566,4 +1581,433 @@ fn plain_init_keeps_the_repo_database_and_undo_leaves_it_in_place() {
     // Without them git would take the local file.
     repo.git(&["check-ignore", "-q", ".work/aidb/local.db"]);
     assert!(repo.run(&["recall", "sqlite"]).contains(&id));
+}
+
+const DRIVER: &str = "aidb merge %O %A %B";
+
+/// A project that opted in with a decision, which has the returned id, and committed all of it.
+fn opted_in() -> (Repo, String) {
+    let repo = Repo::new(false);
+    repo.run(&["init", "--repo"]);
+    let id = repo.decide("Shared");
+    save(&repo);
+    (repo, id)
+}
+
+/// Commits everything on the current branch.
+fn save(repo: &Repo) {
+    repo.git(&["add", "-A"]);
+    repo.commit("Save");
+}
+
+fn titles_in_force(repo: &Repo) -> Vec<String> {
+    let overview = repo.json(&["overview"]);
+    let mut titles: Vec<_> = overview["decisionsInForce"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["title"].as_str().unwrap().to_owned())
+        .collect();
+    titles.sort();
+    titles
+}
+
+/// Merges two branches with git, in both directions. Leaves the result in the checkout.
+fn merge_both_ways(repo: &Repo, one: &str, other: &str) {
+    let merge = |ours: &str, theirs: &str| {
+        repo.git(&["checkout", "-q", "-B", "merged", ours]);
+        repo.git(&["merge", "-q", "--no-edit", theirs]);
+        let parents = repo.git(&["log", "-1", "--format=%P"]);
+        assert_eq!(parents.split(' ').count(), 2, "{parents}");
+        let status = repo.git(&["status", "--porcelain", "--untracked-files=all"]);
+        assert_eq!(status, "", "no files are left");
+        repo.bytes()
+    };
+    let first = merge(one, other);
+    assert!(first == merge(other, one), "the direction changes the file");
+}
+
+/// Runs `aidb merge` on files with these bytes, as git does: in a folder that is no project.
+/// Gives what is in the second file after it, and the error if it failed.
+fn merge_files(base: &[u8], ours: &[u8], theirs: &[u8]) -> (Vec<u8>, Option<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [("a_base", base), ("b_ours", ours), ("c_theirs", theirs)];
+    for (name, bytes) in files {
+        std::fs::write(dir.path().join(name), bytes).unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_aidb"))
+        .args(["merge", "a_base", "b_ours", "c_theirs"])
+        .current_dir(dir.path())
+        .env("AIDB_PATH", dir.path().join("user.db"))
+        .output()
+        .unwrap();
+    assert_eq!(out.stdout, b"");
+    let mut names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["a_base", "b_ours", "c_theirs"]);
+    let read = |name: &str| std::fs::read(dir.path().join(name)).unwrap();
+    assert!(read("a_base") == base && read("c_theirs") == theirs);
+    let error = (!out.status.success()).then(|| String::from_utf8(out.stderr).unwrap());
+    (read("b_ours"), error)
+}
+
+/// A committed file with these events: sequence, id, time of recording, title and whether it is
+/// purged.
+fn file_with(events: &[(i64, &str, &str, &str, bool)]) -> Vec<u8> {
+    let repo = Repo::new(true);
+    let db = repo.committed();
+    for (seq, id, recorded_at, title, purged) in events {
+        let payload = json!({ "kind": "decision", "title": title, "reason": "Why",
+            "topic": null, "replaces": null });
+        db.execute(
+            "INSERT INTO event (id, seq, at, recorded_at, paths, kind, payload, purged)
+             VALUES (?1, ?2, '2026-01-01T00:00:00Z', ?3, '[]', 'decision', ?4, ?5)",
+            rusqlite::params![id, seq, recorded_at, payload.to_string(), purged],
+        )
+        .unwrap();
+    }
+    drop(db);
+    repo.bytes()
+}
+
+/// The sequence, id, title and purged mark of every event in a committed file.
+fn events_in(bytes: &[u8]) -> Vec<Value> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("aidb.db");
+    std::fs::write(&file, bytes).unwrap();
+    let sql = "SELECT json_array(seq, id, payload ->> 'title', purged) FROM event ORDER BY seq, id";
+    column::<String>(&Connection::open(file).unwrap(), sql)
+        .iter()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect()
+}
+
+const EARLY: &str = "2026-01-01T00:00:00Z";
+const LATE: &str = "2026-01-02T00:00:00Z";
+
+// scenario: command-line/merge from git
+// scenario: shared-database/both sides recorded
+#[test]
+fn a_merge_writes_the_union_over_the_second_file_and_leaves_no_other() {
+    let shared = (1, "shared01", EARLY, "Shared", false);
+    let base = file_with(&[shared]);
+    let ours = file_with(&[
+        shared,
+        (2, "ours0001", LATE, "Ours", false),
+        (3, "both0001", LATE, "Both", false),
+    ]);
+    let theirs = file_with(&[
+        shared,
+        (2, "both0001", LATE, "Both", false),
+        (3, "theirs01", EARLY, "Theirs", false),
+    ]);
+    let want = [
+        json!([1, "shared01", "Shared", 0]),
+        json!([2, "both0001", "Both", 0]),
+        json!([2, "ours0001", "Ours", 0]),
+        json!([3, "theirs01", "Theirs", 0]),
+    ];
+    let (merged, error) = merge_files(&base, &ours, &theirs);
+    assert_eq!(error, None);
+    assert_eq!(events_in(&merged), want);
+    // The file can be new on both sides, and nothing depends on the direction.
+    assert_eq!(merge_files(b"", &theirs, &ours), (merged.clone(), None));
+    // What is merged again stays the same.
+    assert_eq!(merge_files(&base, &merged, &theirs), (merged, None));
+}
+
+#[test]
+fn of_two_versions_of_an_event_the_purged_one_or_else_the_first_one_stays() {
+    let versions = [
+        // The purged one, also when it was recorded later.
+        ((LATE, "[purged]", true), (EARLY, SECRET, false)),
+        ((EARLY, "Z", false), (LATE, "A", false)),
+        ((EARLY, "A", false), (EARLY, "Z", false)),
+    ];
+    for (stays, goes) in versions {
+        let file = |(at, title, purged)| file_with(&[(1, "same0001", at, title, purged)]);
+        let (stays_file, goes_file) = (file(stays), file(goes));
+        let (merged, error) = merge_files(b"", &stays_file, &goes_file);
+        assert_eq!(error, None);
+        let want = json!([1, "same0001", stays.1, i64::from(stays.2)]);
+        assert_eq!(events_in(&merged), [want]);
+        assert!(!String::from_utf8_lossy(&merged).contains(&SECRET[1..]));
+        assert_eq!(merge_files(b"", &goes_file, &stays_file), (merged, None));
+    }
+}
+
+// scenario: shared-database/unreadable side
+#[test]
+fn a_merge_with_a_file_that_can_not_be_read_fails_and_changes_nothing() {
+    let good = file_with(&[(1, "shared01", EARLY, "Shared", false)]);
+    let mut damaged = good.clone();
+    // The page with the events says that it has none.
+    let page = damaged.windows(6).position(|w| w == b"Shared").unwrap() / 4096 * 4096;
+    damaged[page + 3..page + 5].fill(0);
+    let repo = Repo::new(true);
+    repo.committed()
+        .pragma_update(None, "user_version", 99)
+        .unwrap();
+    let conflict = b"<<<<<<< ours\n".to_vec();
+    for bad in [
+        &conflict,
+        &good[..good.len() / 2].to_vec(),
+        &damaged,
+        &repo.bytes(),
+    ] {
+        for (base, ours, theirs) in [
+            (&good, &good, bad),
+            (&good, bad, &good),
+            (bad, &good, &good),
+        ] {
+            let (after, error) = merge_files(base, ours, theirs);
+            assert!(error.is_some());
+            assert!(after == *ours);
+        }
+    }
+    for (ours, theirs) in [(&good[..], &b""[..]), (b"", &good)] {
+        let (after, error) = merge_files(&good, ours, theirs);
+        assert!(error.unwrap().contains("is not a repo database"));
+        assert!(after == ours);
+    }
+
+    // Git then reports a conflict and keeps the file of this side.
+    let (repo, _) = opted_in();
+    repo.git(&["checkout", "-q", "-b", "broken"]);
+    std::fs::write(repo.file("aidb.db"), &conflict).unwrap();
+    save(&repo);
+    repo.git(&["checkout", "-q", "-"]);
+    repo.decide("Ours");
+    save(&repo);
+    let before = repo.bytes();
+    let (ok, shown, _) = repo.try_git(&["merge", "--no-edit", "broken"]);
+    assert!(!ok && shown.contains("CONFLICT"), "{shown}");
+    assert!(repo.bytes() == before);
+}
+
+// scenario: shared-database/both sides recorded
+// scenario: shared-database/reference after merge
+#[test]
+fn git_merges_and_rebases_branches_that_each_recorded() {
+    let (repo, shared) = opted_in();
+    repo.git(&["checkout", "-q", "-b", "left"]);
+    let left = repo.decide("Left");
+    repo.record(&["replace", &shared, "--by", &left]);
+    save(&repo);
+    repo.git(&["checkout", "-q", "-b", "right", "HEAD~"]);
+    let right = repo.decide("Right 1");
+    save(&repo);
+    repo.record(&["amend", &right, "--title", "Right one"]);
+    repo.decide("Right 2");
+    save(&repo);
+
+    merge_both_ways(&repo, "left", "right");
+    let merged = repo.bytes();
+    assert_eq!(events_in(&merged).len(), 6);
+    assert_eq!(titles_in_force(&repo), ["Left", "Right 2", "Right one"]);
+
+    // Two commits, so git merges the file twice.
+    repo.git(&["checkout", "-q", "right"]);
+    repo.git(&["rebase", "-q", "left"]);
+    assert_eq!(repo.git(&["rev-list", "--count", "left..right"]), "2");
+    assert!(repo.bytes() == merged);
+
+    // The ids still name the same events.
+    repo.record(&["withdraw", &right, "--reason", "Test"]);
+    assert_eq!(titles_in_force(&repo), ["Left", "Right 2"]);
+    repo.run(&["sync"]);
+    let before = repo.seen();
+    repo.forget_local();
+    assert_eq!(repo.seen(), before);
+}
+
+// scenario: shared-database/both sides recorded
+#[test]
+fn git_merges_branches_that_each_opted_in() {
+    let repo = Repo::new(false);
+    let old = repo.decide("Old");
+    repo.decide("Copied");
+    repo.record(&["withdraw", &old, "--reason", "Test"]);
+    for branch in ["left", "right"] {
+        repo.git(&["checkout", "-q", "-b", branch, "HEAD"]);
+        repo.run(&["init", "--repo"]);
+        repo.decide(branch);
+        save(&repo);
+        repo.git(&["checkout", "-q", "--detach", "HEAD~"]);
+    }
+    merge_both_ways(&repo, "left", "right");
+    assert_eq!(events_in(&repo.bytes()).len(), 5);
+    assert_eq!(titles_in_force(&repo), ["Copied", "left", "right"]);
+
+    repo.git(&["checkout", "-q", "right"]);
+    repo.git(&["rebase", "-q", "left"]);
+    assert_eq!(titles_in_force(&repo), ["Copied", "left", "right"]);
+    assert_eq!(events_in(&repo.bytes()).len(), 5);
+}
+
+// scenario: shared-database/purged on one side
+// scenario: shared-database/purged and corrected elsewhere
+#[test]
+fn a_purge_on_one_branch_wins_over_the_text_on_the_other() {
+    let (repo, _) = opted_in();
+    let id = record_secret(&repo);
+    save(&repo);
+    repo.git(&["checkout", "-q", "-b", "kept"]);
+    repo.decide("Kept");
+    save(&repo);
+    repo.git(&["checkout", "-q", "-b", "corrected"]);
+    let body = format!("{SECRET} ").repeat(300);
+    let args = ["amend", &id, "--title", SECRET, "--body", &body];
+    let correction = repo.record(&[&args[..], &["--path", SECRET]].concat());
+    save(&repo);
+    repo.git(&["checkout", "-q", "-b", "purged", "kept~"]);
+    repo.run(&["purge", &id, "--yes"]);
+    save(&repo);
+
+    for (branch, count) in [("kept", 3), ("corrected", 4)] {
+        merge_both_ways(&repo, "purged", branch);
+        // Before any other command could remove it.
+        assert!(!String::from_utf8_lossy(&repo.bytes()).contains(&SECRET[1..]));
+        let before = repo.bytes();
+        let gone = purged(&repo);
+        assert_eq!(gone.len(), count);
+        assert!(gone.contains(&id));
+        assert_eq!(gone.contains(&correction), branch == "corrected");
+        assert!(titles_in_force(&repo).contains(&"Kept".to_owned()));
+        assert!(repo.bytes() == before, "nothing is left to redact");
+        assert!(!holds_secret(&repo));
+    }
+}
+
+// scenario: shared-database/clone without setup
+#[test]
+fn the_merge_driver_is_set_on_any_use_and_removed_by_undo() {
+    let driver = |repo: &Repo| {
+        let args = ["config", "--local", "--get-all", "merge.aidb.driver"];
+        repo.try_git(&args).1
+    };
+    let plain = Repo::new(false);
+    plain.decide("Use SQLite");
+    assert_eq!(driver(&plain), "", "without a repo database");
+
+    let (repo, _) = opted_in();
+    assert_eq!(driver(&repo), DRIVER);
+    let clone = repo.clone();
+    for args in [
+        &["overview"][..],
+        &["recall", "x"],
+        &["sync"],
+        &["record", "finding", "x"],
+    ] {
+        assert_eq!(driver(&clone), "");
+        clone.run(args);
+        assert_eq!(driver(&clone), DRIVER, "{args:?}");
+        let shown = clone.run(&["init", "--undo"]);
+        assert!(shown.contains("merge driver of aidb is removed"), "{shown}");
+    }
+    assert_eq!(driver(&clone), "");
+    assert!(!clone.run(&["init", "--undo"]).contains("merge driver"));
+    clone.hook("session-start", "SessionStart");
+    assert_eq!(driver(&clone), DRIVER);
+    clone.git(&["config", "--unset", "merge.aidb.driver"]);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| assert_eq!(clone.try_run(&["overview"], "").2, ""));
+        }
+    });
+    assert_eq!(driver(&clone), DRIVER);
+    // Somebody can have aidb in another place.
+    clone.git(&["config", "merge.aidb.driver", "my-aidb merge %O %A %B"]);
+    clone.run(&["overview"]);
+    assert_eq!(driver(&clone), "my-aidb merge %O %A %B");
+    clone.run(&["init", "--undo"]);
+    assert_eq!(driver(&clone), "my-aidb merge %O %A %B");
+
+    // A copy of the files that is not a git repository has nothing to merge.
+    std::fs::remove_dir_all(clone.checkout.join(".git")).unwrap();
+    let (ok, _, error) = clone.try_run(&["overview"], "");
+    assert!(ok && error.is_empty(), "{error}");
+}
+
+#[test]
+fn opting_in_tells_git_how_to_treat_the_committed_file() {
+    let repo = Repo::new(false);
+    let file = repo.checkout.join(".gitattributes");
+    std::fs::write(&file, "* text=auto eol=lf\n*.db filter=lfs").unwrap();
+    repo.run(&["init", "--repo"]);
+    let want = "* text=auto eol=lf\n*.db filter=lfs\n.work/aidb/aidb.db -text -filter merge=aidb\n";
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), want);
+    let args = [
+        "check-attr",
+        "text",
+        "merge",
+        "filter",
+        "--",
+        ".work/aidb/aidb.db",
+    ];
+    let shown = repo.git(&args);
+    assert!(
+        shown.contains("text: unset")
+            && shown.contains("merge: aidb")
+            && shown.contains("filter: unset"),
+        "{shown}"
+    );
+    repo.run(&["init", "--repo"]);
+    repo.run(&["init", "--undo"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), want);
+}
+
+/// What README.md says to do.
+#[test]
+fn a_merge_made_without_the_driver_can_be_done_again() {
+    let (repo, _) = opted_in();
+    repo.git(&["checkout", "-q", "-b", "left"]);
+    repo.decide("Left");
+    save(&repo);
+    repo.git(&["checkout", "-q", "-b", "right", "HEAD~"]);
+    repo.decide("Right");
+    save(&repo);
+    let conflict = || {
+        repo.git(&["config", "--unset", "merge.aidb.driver"]);
+        let (ok, shown, _) = repo.try_git(&["merge", "--no-edit", "left"]);
+        assert!(!ok && shown.contains("CONFLICT"), "{shown}");
+    };
+
+    // It is not committed yet.
+    conflict();
+    repo.git(&["merge", "--abort"]);
+    repo.run(&["overview"]);
+    repo.git(&["merge", "-q", "--no-edit", "left"]);
+    assert_eq!(titles_in_force(&repo), ["Left", "Right", "Shared"]);
+
+    // It is not committed yet, and something was recorded in the meantime.
+    let take = |commit: &str| {
+        repo.git(&["worktree", "add", "--detach", "../side", commit]);
+        let (ours, side) = (".work/aidb/aidb.db", "../side/.work/aidb/aidb.db");
+        repo.run(&["merge", side, ours, side]);
+        repo.git(&["worktree", "remove", "../side"]);
+    };
+    repo.git(&["reset", "-q", "--hard", "HEAD~"]);
+    conflict();
+    repo.decide("During");
+    take("MERGE_HEAD");
+    save(&repo);
+    assert_eq!(
+        titles_in_force(&repo),
+        ["During", "Left", "Right", "Shared"]
+    );
+
+    // It is committed with one side, and more was recorded.
+    repo.git(&["reset", "-q", "--hard", "HEAD~"]);
+    conflict();
+    save(&repo);
+    let merge = repo.git(&["rev-parse", "HEAD"]);
+    repo.decide("Later");
+    assert_eq!(titles_in_force(&repo), ["Later", "Right", "Shared"]);
+    take(&format!("{merge}^1"));
+    take(&format!("{merge}^2"));
+    assert_eq!(titles_in_force(&repo), ["Later", "Left", "Right", "Shared"]);
 }
