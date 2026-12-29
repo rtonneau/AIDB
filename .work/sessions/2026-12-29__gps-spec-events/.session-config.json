@@ -226,6 +226,30 @@
         "ticket": "03-git-changes-and-purge",
         "commit": "ef27bea"
       }
+    },
+    {
+      "at": "2026-12-29T10:58:34.083Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/04-init-repo.md",
+        "03-implement/04-init-repo/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-init-repo"
+      }
+    },
+    {
+      "at": "2026-12-29T11:09:57.851Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/04-init-repo/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-init-repo",
+        "commit": "f7baf3b"
+      }
     }
   ],
   "start_commit": "fb6a3ed0708f780c15db2b7da0ae4bc4a92310fd",
