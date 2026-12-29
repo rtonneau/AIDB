@@ -134,6 +134,138 @@ pub fn create(dir: &Path) -> Result<()> {
     replace_file(&top, &format, None, format!("{VERSION}\n").as_bytes())
 }
 
+/// Writes the events of all event files once, in replay order, to a new file and removes the
+/// others. Stages that and commits nothing. Gives what to tell the user.
+pub fn compact(db: &Path, dir: &Path) -> Result<String> {
+    // Before anything is opened: `open` would use the per-user database.
+    ensure!(
+        local_path(dir).is_some(),
+        "this project has no repo database, so it has no event files to compact"
+    );
+    let mut store = open(db, dir)?;
+    let top = project::top(dir);
+    // The event files are only written while this is held.
+    let tx = store::write(&mut store.db)?;
+    check_default_branch(&top)?;
+    check_committed(&top)?;
+    let mut log = Log::read(&top)?;
+    // Purged events stay purged.
+    log.redact(None)?;
+    let order = log.replay();
+    let new: Vec<u8> = order
+        .iter()
+        .flat_map(|line| line.text.bytes().chain(*b"\n"))
+        .collect();
+    if log.saved.is_empty() || log.saved.values().eq([&new]) {
+        return Ok("Nothing to compact".to_owned());
+    }
+    let name = format!("{}.jsonl", random_id(&tx)?);
+    // Events that name each other in a circle, which only an edit by hand can make, can replay in
+    // another order from one file.
+    let one = Log::parse(&top, BTreeMap::from([(name.clone(), new.clone())]))?;
+    ensure!(
+        one.replay()
+            .iter()
+            .map(|line| &line.id)
+            .eq(order.iter().map(|line| &line.id)),
+        "one file would show another history, because some events name each other in a circle, so \
+         nothing was changed"
+    );
+    let events = folder(&top).join("events");
+    // The new file comes first: a stop after it only leaves events twice.
+    replace_file(&top, &events.join(&name), None, &new)?;
+    for (old_name, old) in &log.saved {
+        let path = events.join(old_name);
+        patiently(|| {
+            // What another program changed since it was read stays.
+            if std::fs::read(&path)? != *old {
+                return Err(io::Error::other(
+                    "another program changed it in the meantime, so it is left as it is",
+                ));
+            }
+            std::fs::remove_file(&path)
+        })
+        .with_context(|| {
+            format!(
+                "could not remove {}. {FOLDER}/events/{name} is already written. To undo, delete \
+                 it and run git checkout -- {FOLDER}/events",
+                path.display()
+            )
+        })?;
+    }
+    // Otherwise `git commit -a` would take the removals without the new file.
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&top)
+        .args(["add", "-A", "--", &format!("{FOLDER}/events")])
+        .output()
+        .context("could not run git")?;
+    ensure!(
+        out.status.success(),
+        "the event files are compacted, but git add failed, so run git add -A {FOLDER}/events \
+         before you commit: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(format!(
+        "Wrote {} events to {FOLDER}/events/{name}, removed {} other files and staged this. Commit \
+         it to share it",
+        order.len(),
+        log.saved.len()
+    ))
+}
+
+/// Refuses unless the default branch is checked out: the one that `origin/HEAD` names, otherwise
+/// `main`, otherwise `master`.
+fn check_default_branch(top: &Path) -> Result<()> {
+    const REMOTE: &str = "refs/remotes/origin/";
+    let named = project::git(top, &["symbolic-ref", "--quiet", &format!("{REMOTE}HEAD")])
+        .and_then(|head| head.strip_prefix(REMOTE).map(str::to_owned));
+    let default = named.unwrap_or_else(|| {
+        let main = ["rev-parse", "--verify", "--quiet", "refs/heads/main"];
+        let name = if project::git(top, &main).is_some() {
+            "main"
+        } else {
+            "master"
+        };
+        name.to_owned()
+    });
+    // Nothing when `HEAD` is detached.
+    let current = project::git(top, &["symbolic-ref", "--quiet", "HEAD"]);
+    ensure!(
+        current == Some(format!("refs/heads/{default}")),
+        "compact only works on the default branch, which here is {default}"
+    );
+    Ok(())
+}
+
+/// Refuses while git doesn't have every event file as it is, because compact removes them.
+fn check_committed(top: &Path) -> Result<()> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(top)
+        // An ignored file is in no commit either.
+        .args([
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ])
+        .args(["--", &format!("{FOLDER}/events")])
+        .output()
+        .context("could not run git")?;
+    ensure!(
+        out.status.success(),
+        "git status failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    ensure!(
+        out.stdout.is_empty(),
+        "commit the event files first. These are not committed:\n{}",
+        String::from_utf8_lossy(&out.stdout).trim_end()
+    );
+    Ok(())
+}
+
 /// Refuses event files that this version doesn't know.
 fn check_format(top: &Path) -> Result<()> {
     let path = folder(top).join("format");

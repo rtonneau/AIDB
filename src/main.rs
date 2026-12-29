@@ -58,6 +58,9 @@ enum Cmd {
     Sync,
     /// Recalculate the state from the event log.
     Rebuild,
+    /// Combine the event files of the repo database into one. It works on the default branch only,
+    /// and leaves the commit to you.
+    Compact,
     /// Remove the text of an event for good, for example a secret.
     Purge {
         id: Id,
@@ -236,6 +239,10 @@ fn main() -> Result<()> {
         // Before anything is opened: the per-user database stays as it is.
         Cmd::Init { repo: true, .. } => return init::repo(&cli.dir, &path),
         Cmd::Mcp => return mcp::serve(path),
+        Cmd::Compact => {
+            println!("{}", shared::compact(&path, &cli.dir)?);
+            return Ok(());
+        }
         Cmd::Gps(Gps::Record) => {
             println!("{}", gps::record(&path, &cli.dir, &text("-".into())?)?);
             return Ok(());
@@ -345,7 +352,7 @@ fn main() -> Result<()> {
             let (_, added) = project::sync(&mut store, &cli.dir)?;
             println!("Added {added} commits to the history");
         }
-        Cmd::Path | Cmd::Mcp | Cmd::Gps(_) | Cmd::Hook { .. } => {
+        Cmd::Path | Cmd::Mcp | Cmd::Compact | Cmd::Gps(_) | Cmd::Hook { .. } => {
             unreachable!("handled above")
         }
     }

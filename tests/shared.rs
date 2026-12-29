@@ -2216,3 +2216,223 @@ fn opting_in_tells_git_to_leave_the_event_files_as_they_are() {
     let (ok, _, error) = repo.try_run(&["overview"], "");
     assert!(ok && error.is_empty(), "{error}");
 }
+
+/// An opted-in project on `main` with events in several files, two of which disagree about their
+/// order, one event in two files and one that is purged. All committed. Gives the purged id.
+fn to_compact() -> (Repo, String) {
+    let (repo, _) = opted_in();
+    repo.git(&["branch", "-M", "main"]);
+    let id = record_secret(&repo);
+    repo.save();
+    repo.decide("Later");
+    repo.save();
+    let notes = [
+        line("x0000001", T1, problem("X")),
+        line("y0000001", T2, problem("Y")),
+        line("same0001", T3, problem("Twice")),
+    ];
+    repo.put("b0000000", &notes);
+    repo.put(
+        "c0000000",
+        &[notes[1].clone(), notes[0].clone(), notes[2].clone()],
+    );
+    repo.run(&["purge", &id, "--yes"]);
+    repo.save();
+    (repo, id)
+}
+
+// scenario: shared-database/compact
+#[test]
+fn compact_writes_every_event_once_to_one_file_and_shows_the_same_history() {
+    let (repo, id) = to_compact();
+    assert!(repo.files().len() > 3);
+    // A rebuilt local file reads every commit, so this one must have them too.
+    repo.run(&["sync"]);
+    let before = (repo.replayed(), repo.seen());
+    let gone = purged(&repo);
+    assert!(gone.contains(&id));
+    let head = repo.git(&["rev-parse", "HEAD"]);
+
+    let said = repo.run(&["compact"]);
+    let name = repo.only_file();
+    assert!(said.contains(&name) && said.contains("Commit"), "{said}");
+    let written: Vec<_> = repo
+        .lines()
+        .iter()
+        .map(|line| line["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(written, before.0);
+    assert_eq!(purged(&repo), gone);
+    assert!(!holds_secret(&repo));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head, "nothing committed");
+    assert_eq!((repo.replayed(), repo.seen()), before);
+    repo.forget_local();
+    assert_eq!((repo.replayed(), repo.seen()), before);
+
+    // As when it is stopped before it removed the others: every event is there twice.
+    let compacted = repo.files();
+    repo.git(&["checkout", "-q", "HEAD", "--", ".work/aidb/events"]);
+    assert!(repo.files().len() > compacted.len());
+    assert_eq!(repo.replayed().len(), before.0.len());
+    assert_eq!(repo.seen(), before.1);
+
+    // What is recorded next doesn't grow a committed file, and one file is not rewritten.
+    repo.git(&["reset", "-q", "--hard"]);
+    repo.run(&["compact"]);
+    // A plain commit takes the new file with the removals.
+    repo.git(&["commit", "-q", "-m", "Compact"]);
+    let committed = repo.git(&["ls-tree", "--name-only", "HEAD", ".work/aidb/events/"]);
+    assert_eq!(
+        committed.trim(),
+        format!(".work/aidb/events/{}", repo.only_file())
+    );
+    let compacted = repo.files();
+    assert_eq!(repo.run(&["compact"]).trim(), "Nothing to compact");
+    assert_eq!(repo.files(), compacted);
+    repo.decide("After");
+    assert_eq!(repo.files().len(), 2);
+}
+
+// scenario: shared-database/other branch
+#[test]
+fn compact_works_on_the_default_branch_only() {
+    let (repo, _) = opted_in();
+    repo.git(&["branch", "-M", "main"]);
+    repo.decide("Another");
+    repo.save();
+    let files = repo.files();
+    let refused = |default: &str| {
+        let error = repo.fails(&["compact"]);
+        let want = format!("default branch, which here is {default}");
+        assert!(error.contains(&want), "{error}");
+        assert_eq!(repo.files(), files);
+    };
+    repo.git(&["checkout", "-q", "-b", "other"]);
+    refused("main");
+    repo.git(&["checkout", "-q", "--detach"]);
+    refused("main");
+
+    repo.git(&["checkout", "-q", "-b", "trunk"]);
+    repo.git(&["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+    let head = "refs/remotes/origin/HEAD";
+    repo.git(&["symbolic-ref", head, "refs/remotes/origin/trunk"]);
+    repo.git(&["checkout", "-q", "main"]);
+    refused("trunk");
+    repo.git(&["checkout", "-q", "trunk"]);
+    repo.run(&["compact"]);
+    repo.only_file();
+
+    // Without `origin/HEAD` and `main`, it is `master`.
+    repo.git(&["reset", "-q", "--hard"]);
+    repo.git(&["symbolic-ref", "--delete", head]);
+    repo.git(&["branch", "-q", "-D", "main"]);
+    repo.git(&["branch", "-m", "master"]);
+    repo.run(&["compact"]);
+    repo.only_file();
+}
+
+// scenario: shared-database/uncommitted events
+#[test]
+fn compact_is_refused_while_an_event_file_is_not_committed() {
+    let (repo, id) = opted_in();
+    repo.git(&["branch", "-M", "main"]);
+    repo.decide("Another");
+    repo.save();
+    let refused = || {
+        let files = repo.files();
+        let error = repo.fails(&["compact"]);
+        assert!(error.contains("commit the event files first"), "{error}");
+        assert_eq!(repo.files(), files);
+    };
+    let restore = || {
+        repo.git(&["reset", "-q", "--hard"]);
+        repo.git(&["clean", "-q", "-f", "-x", ".work/aidb/events"]);
+    };
+    // New, then staged.
+    repo.decide("New");
+    refused();
+    repo.git(&["add", "-A"]);
+    refused();
+    restore();
+    // Changed.
+    repo.run(&["purge", &id, "--yes"]);
+    refused();
+    restore();
+    // Removed.
+    let name = repo.files().into_keys().next().unwrap();
+    std::fs::remove_file(repo.file("events").join(name)).unwrap();
+    refused();
+    restore();
+    // Ignored by git, so in no commit.
+    let exclude = repo.checkout.join(".git/info/exclude");
+    std::fs::write(exclude, ".work/\n").unwrap();
+    repo.put("a0000000", &[line("a0000001", T1, problem("Ignored"))]);
+    refused();
+}
+
+// scenario: shared-database/merge after compaction
+#[test]
+fn a_branch_that_only_recorded_merges_after_a_compaction() {
+    let (repo, _) = opted_in();
+    repo.git(&["branch", "-M", "main"]);
+    repo.decide("Before");
+    repo.save();
+    repo.git(&["checkout", "-q", "-b", "left"]);
+    repo.decide("Left");
+    repo.save();
+    repo.git(&["checkout", "-q", "main"]);
+    repo.decide("Main");
+    repo.save();
+    repo.run(&["compact"]);
+    repo.save();
+
+    merge_both_ways(&repo, "main", "left");
+    assert_eq!(repo.files().len(), 2);
+    assert_eq!(repo.lines().len(), 4);
+    assert_eq!(repo.replayed().len(), 4);
+    assert_eq!(titles_in_force(&repo), ["Before", "Left", "Main", "Shared"]);
+}
+
+#[test]
+fn compact_is_refused_when_one_file_would_show_another_history() {
+    let repo = Repo::new(true);
+    repo.git(&["branch", "-M", "main"]);
+    // Two that name each other, and between them two whose order only their file says.
+    let pair = |id: &str, second: u8, names: &str| {
+        let at = format!("2026-01-01T00:00:0{second}Z");
+        line(id, &at, decision(id, Some(names)))
+    };
+    repo.put("a0000000", &[pair("x0000001", 1, "y0000001")]);
+    repo.put(
+        "b0000000",
+        &[
+            line("w0000001", T3, problem("W")),
+            line("z0000001", T2, problem("Z")),
+        ],
+    );
+    repo.put("c0000000", &[pair("y0000001", 5, "x0000001")]);
+    repo.save();
+    assert_eq!(
+        repo.replayed(),
+        ["x0000001", "w0000001", "z0000001", "y0000001"]
+    );
+    let files = repo.files();
+    let error = repo.fails(&["compact"]);
+    assert!(error.contains("name each other in a circle"), "{error}");
+    assert_eq!(repo.files(), files);
+}
+
+// scenario: command-line/compact from the command line
+#[test]
+fn compact_needs_a_repo_database_and_its_help_says_how_it_works() {
+    let repo = Repo::new(false);
+    let error = repo.fails(&["compact"]);
+    assert!(error.contains("no repo database"), "{error}");
+    assert!(!repo.per_user().exists());
+    assert!(!repo.checkout.join(".work").exists());
+    let help = repo.run(&["help", "compact"]);
+    assert!(
+        help.contains("default branch") && help.contains("leaves the commit to you"),
+        "{help}"
+    );
+}
