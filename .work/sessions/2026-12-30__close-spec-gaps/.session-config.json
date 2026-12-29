@@ -92,6 +92,30 @@
         "ticket": "01-database-specs",
         "commit": "be17431"
       }
+    },
+    {
+      "at": "2026-12-29T23:10:47.562Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-search-and-agent-specs.md",
+        "03-implement/02-search-and-agent-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-search-and-agent-specs"
+      }
+    },
+    {
+      "at": "2026-12-29T23:13:12.934Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-search-and-agent-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-search-and-agent-specs",
+        "commit": "f3f221e"
+      }
     }
   ],
   "start_commit": "ddcbc2e2d7a9e0b77211b86a4b6c6e834f95fbd0",
