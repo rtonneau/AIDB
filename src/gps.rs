@@ -320,7 +320,7 @@ fn backfill(config: &Session) -> Vec<Happened> {
 }
 
 /// The text of a file of a session, if there is one. A link that leads out of the sessions is
-/// refused: what is read can end up in a committed file.
+/// refused: what is read can end up in an event file.
 fn read_file(root: &Path, path: &Path) -> Result<Option<String>> {
     let name = path.strip_prefix(root).unwrap_or(path).display();
     let read = || format!("could not read {name}");
@@ -818,7 +818,7 @@ impl Imported {
             let _ = write!(
                 out,
                 "\nSteps with text that mentions a local folder path, which will be published with \
-                 the committed file: {}",
+                 the event files: {}",
                 self.local_path
             );
         }

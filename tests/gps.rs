@@ -38,8 +38,6 @@ impl Repo {
 
     fn git(&self, args: &[&str]) -> String {
         let out = Command::new("git")
-            // Git starts aidb to merge.
-            .env("PATH", path_with_aidb())
             .arg("-C")
             .arg(&self.checkout)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
@@ -64,8 +62,28 @@ impl Repo {
         self.dir.path().join("user/aidb.db")
     }
 
-    fn committed(&self) -> PathBuf {
-        self.checkout.join(".work/aidb/aidb.db")
+    fn shared(&self, name: &str) -> PathBuf {
+        self.checkout.join(".work/aidb").join(name)
+    }
+
+    /// What all event files say.
+    fn event_files(&self) -> String {
+        let files = std::fs::read_dir(self.shared("events")).unwrap();
+        files
+            .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+            .collect()
+    }
+
+    /// The ids in the event files, sorted.
+    fn ids(&self) -> Vec<String> {
+        let files = self.event_files();
+        let line = |line| serde_json::from_str::<Value>(line).unwrap();
+        let mut ids: Vec<_> = files
+            .lines()
+            .map(|text| line(text)["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
     }
 
     fn try_run(&self, args: &[&str], input: &str) -> (bool, String, String) {
@@ -118,12 +136,14 @@ impl Repo {
 
     /// The kind of every event that somebody wrote, in the database in use.
     fn kinds(&self, shared: bool) -> Vec<String> {
-        let path = if shared {
-            self.committed()
+        // Reads what git brought.
+        self.run(&["overview"]);
+        let (path, order) = if shared {
+            let turn = "(SELECT turn FROM stable_id WHERE event = event.id)";
+            (self.shared("local.db"), turn)
         } else {
-            self.per_user()
+            (self.per_user(), "id")
         };
-        let order = if shared { "seq, id" } else { "id" };
         column(
             &Connection::open(path).unwrap(),
             &format!(
@@ -131,6 +151,13 @@ impl Repo {
                  ORDER BY {order}"
             ),
         )
+    }
+
+    fn forget_local(&self) {
+        for name in ["local.db", "local.db-wal", "local.db-shm"] {
+            let _ = std::fs::remove_file(self.shared(name));
+        }
+        assert!(!self.shared("local.db").exists());
     }
 
     fn decisions(&self) -> Vec<(String, String)> {
@@ -293,11 +320,14 @@ fn a_step_stored_on_two_branches_is_kept_once_and_the_same_in_every_clone() {
         assert_eq!(kinds, ["activity", "activity", "activity", "decision"]);
         assert_eq!(repo.decisions().len(), 1);
         assert_eq!(repo.send(&ticket_done()), "The step was already recorded");
-        merged.push(std::fs::read(repo.committed()).unwrap());
+        merged.push((repo.found("ticket"), repo.event_files()));
+        // The version that counts comes from the files alone.
+        repo.forget_local();
+        assert_eq!(repo.found("ticket"), merged[merged.len() - 1].0);
     }
-    assert!(merged[0] == merged[1], "the direction changes the file");
+    assert!(merged[0] == merged[1], "the direction changes the result");
 
-    // One decision was recorded first, so the merge dropped the design of the other branch.
+    // One decision was recorded first, so the design of the other branch doesn't count.
     assert_eq!(repo.decisions()[0].0, "Left design");
     repo.send(&designed(3, "Standard", "Right design", "Why"));
     assert_eq!(
@@ -312,9 +342,7 @@ fn a_step_stored_on_two_branches_is_kept_once_and_the_same_in_every_clone() {
     let found = repo.json(&["recall", "right design"]);
     let id = found["decisions"][0]["id"].as_str().unwrap().to_owned();
     repo.run(&["record", "amend", &id, "--title", "By hand"]);
-    for name in ["local.db", "local.db-wal", "local.db-shm"] {
-        let _ = std::fs::remove_file(repo.committed().with_file_name(name));
-    }
+    repo.forget_local();
     repo.send(&designed(5, "Standard", "Right design", "Why"));
     assert_eq!(repo.decisions()[0].0, "By hand");
     repo.send(&designed(6, "Standard", "Next design", "Why"));
@@ -450,9 +478,8 @@ fn the_names_of_detail_fields_are_checked_at_every_depth() {
         .unwrap();
     let shown = repo.run(&["init", "--repo"]);
     assert!(shown.contains("gps steps: 2\n"), "{shown}");
-    assert!(shown.contains("committed file: 1\n"), "{shown}");
-    let committed = std::fs::read(repo.committed()).unwrap();
-    assert!(!String::from_utf8_lossy(&committed).contains("ghp_"));
+    assert!(shown.contains("event files: 1\n"), "{shown}");
+    assert!(!repo.event_files().contains("ghp_"));
 
     let nested = with(
         step(SESSION, "branch_created", 3),
@@ -694,18 +721,15 @@ fn secrets_in_any_field_are_hidden() {
         let answer = repo.send(&step);
         assert!(answer.contains("was left out"), "{answer}");
         assert_eq!(repo.kinds(shared), ["decision", "activity"]);
-        let mut files = vec![repo.per_user()];
-        if shared {
-            files = vec![
-                repo.committed(),
-                repo.committed().with_file_name("local.db"),
-            ];
-        }
-        for file in files {
-            for file in [file.clone(), file.with_extension("db-wal")] {
-                let bytes = std::fs::read(&file).unwrap_or_default();
-                assert!(!String::from_utf8_lossy(&bytes).contains("ghp_"));
-            }
+        let file = if shared {
+            assert!(!repo.event_files().contains("ghp_"));
+            repo.shared("local.db")
+        } else {
+            repo.per_user()
+        };
+        for file in [file.clone(), file.with_extension("db-wal")] {
+            let bytes = std::fs::read(&file).unwrap_or_default();
+            assert!(!String::from_utf8_lossy(&bytes).contains("ghp_"));
         }
         // An error does not repeat it either.
         let bad = with(step, "schemaVersion", secret(15).into());
@@ -737,13 +761,8 @@ fn opting_in_copies_steps_and_designs_under_the_same_ids() {
     repo.send(&step(SESSION, "session_finished", 3));
     let shown = repo.run(&["init", "--repo"]);
     assert!(shown.contains("gps steps: 3\n"), "{shown}");
-    let db = Connection::open(repo.committed()).unwrap();
-    assert_eq!(
-        column(&db, "SELECT kind FROM event WHERE purged = 1"),
-        Vec::<String>::new()
-    );
-    let ids = column(&db, "SELECT id FROM event ORDER BY id");
-    drop(db);
+    assert!(!repo.event_files().contains("\"purged\":true"));
+    let ids = repo.ids();
     for step in [&designed, &ticket_done()] {
         assert_eq!(repo.send(step), "The step was already recorded");
     }
@@ -752,8 +771,7 @@ fn opting_in_copies_steps_and_designs_under_the_same_ids() {
     fresh.send(&designed);
     fresh.send(&ticket_done());
     fresh.send(&step(SESSION, "session_finished", 3));
-    let db = Connection::open(fresh.committed()).unwrap();
-    assert_eq!(column(&db, "SELECT id FROM event ORDER BY id"), ids);
+    assert_eq!(fresh.ids(), ids);
 }
 
 #[test]
@@ -968,8 +986,7 @@ fn what_is_marked_private_in_a_session_file_is_hidden_before_it_is_read() {
         "{shown}"
     );
     assert!(shown.contains("was left out"), "{shown}");
-    let committed = std::fs::read(repo.committed()).unwrap();
-    let committed = String::from_utf8_lossy(&committed);
+    let committed = repo.event_files();
     // Nothing closes the tag before charlie, so it hides the rest of the file.
     for word in ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"] {
         assert!(!committed.contains(word), "{word}");

@@ -65,14 +65,6 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
-    /// Write the events of two versions of a repo database over the second file. Git runs this
-    /// itself.
-    Merge {
-        /// The version that both come from. Can be an empty file.
-        base: PathBuf,
-        ours: PathBuf,
-        theirs: PathBuf,
-    },
     /// Show where the database is.
     Path,
     /// Connect this project to Claude Code.
@@ -80,8 +72,8 @@ enum Cmd {
         /// Take out everything that init added. The recorded history stays.
         #[arg(long)]
         undo: bool,
-        /// Also keep this project's memory in its git repository, in .work/aidb, and copy its
-        /// history there.
+        /// Also keep this project's memory in its git repository, in event files under
+        /// .work/aidb/events, and copy its history there.
         #[arg(long, conflicts_with = "undo")]
         repo: bool,
     },
@@ -231,10 +223,6 @@ fn main() -> Result<()> {
             ),
         "--json works with record, recall, sync and overview"
     );
-    // Needs no database but the ones it is given.
-    if let Cmd::Merge { base, ours, theirs } = &cli.command {
-        return shared::merge(base, ours, theirs);
-    }
     let path = match cli.db {
         Some(path) => path,
         None => default_path()?,
@@ -347,7 +335,7 @@ fn main() -> Result<()> {
             }
             if shared::local_path(&cli.dir).is_some() {
                 println!(
-                    "Commit .work/aidb/aidb.db to share this. The git history still holds the \
+                    "Commit .work/aidb/events to share this. The git history still holds the \
                      text if it was committed before, here and in every clone"
                 );
             }
@@ -357,7 +345,7 @@ fn main() -> Result<()> {
             let (_, added) = project::sync(&mut store, &cli.dir)?;
             println!("Added {added} commits to the history");
         }
-        Cmd::Merge { .. } | Cmd::Path | Cmd::Mcp | Cmd::Gps(_) | Cmd::Hook { .. } => {
+        Cmd::Path | Cmd::Mcp | Cmd::Gps(_) | Cmd::Hook { .. } => {
             unreachable!("handled above")
         }
     }

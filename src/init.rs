@@ -14,12 +14,14 @@ use crate::{gps, project, shared};
 const START: &str = "<!-- aidb:start -->";
 const END: &str = "<!-- aidb:end -->";
 const GUIDE: &str = include_str!("guide.md");
-/// What git must not track of a repo database. The first also covers the journals of the local
-/// file and what is about to replace the committed one.
-const IGNORED: [&str; 2] = [".work/aidb/local.db*", ".work/aidb/aidb.db-journal"];
-/// How git treats the committed file: it never changes line endings in it, and merges it with
-/// `aidb merge`.
-const ATTRIBUTES: [&str; 1] = [".work/aidb/aidb.db -text -filter merge=aidb"];
+/// What git must not track of a repo database: the local file, its journals and what is about to
+/// replace an event file.
+const IGNORED: &str = ".work/aidb/local.db*";
+/// How git treats the event files: it leaves them as aidb wrote them, line endings included.
+const ATTRIBUTES: &str = ".work/aidb/events/*.jsonl -text -filter";
+/// What git must track: the file that marks a repo database, and event files. Their names are
+/// random, so one stands for all.
+const TRACKED: [&str; 2] = [".work/aidb/format", ".work/aidb/events/a0000000.jsonl"];
 const NEW_SESSION: &str =
     "Start a new Claude Code session here, and approve the aidb server when it asks";
 
@@ -78,15 +80,15 @@ pub fn repo(dir: &Path, per_user: &Path) -> Result<()> {
     }
     if copied.local_path > 0 {
         println!(
-            "Entries that mention a local folder path, which will be published with the \
-             committed file: {}",
+            "Entries that mention a local folder path, which will be published with the event \
+             files: {}",
             copied.local_path
         );
     }
     println!(
-        "Review them, and what is imported next, before you commit .work/aidb/aidb.db, because \
-         everyone who gets the repository can read it. Any SQLite client shows them in its event \
-         table"
+        "Review them, and what is imported next, before you commit .work/aidb, because everyone \
+         who gets the repository can read it. Each line of the files in .work/aidb/events is one \
+         event"
     );
     // After the copy, so that what was recorded at the time comes first, and after the report of
     // it, which a failure here must not hide.
@@ -104,9 +106,6 @@ pub fn repo(dir: &Path, per_user: &Path) -> Result<()> {
 
 pub fn undo(dir: &Path) -> Result<()> {
     apply(dir, false, false)?;
-    if shared::unset_driver(dir)? {
-        println!("git configuration: the merge driver of aidb is removed");
-    }
     if shared::local_path(dir).is_some() {
         println!(".work/aidb/: left in place, so this project still keeps its memory there");
     }
@@ -122,25 +121,29 @@ fn ensure_on_path() -> Result<()> {
     Ok(())
 }
 
-/// Refuses when git would not track the committed file.
+/// Refuses when git would not track what is to be shared.
 fn ensure_tracked(dir: &Path) -> Result<()> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(project::top(dir))
-        .args(["check-ignore", "-q", ".work/aidb/aidb.db"])
-        .output()
-        .context("could not run git")?;
-    match out.status.code() {
-        Some(1) => Ok(()),
-        Some(0) => bail!(
-            "git ignores .work/aidb/aidb.db, so it would not be shared. Change the ignore rule \
-             first: git check-ignore -v .work/aidb/aidb.db shows it"
-        ),
-        _ => bail!(
-            "a repo database needs a git repository: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ),
+    let top = project::top(dir);
+    for path in TRACKED {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&top)
+            .args(["check-ignore", "-q", path])
+            .output()
+            .context("could not run git")?;
+        match out.status.code() {
+            Some(1) => {}
+            Some(0) => bail!(
+                "git ignores {path}, so it would not be shared. Change the ignore rule first: \
+                 git check-ignore -v {path} shows it"
+            ),
+            _ => bail!(
+                "a repo database needs a git repository: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        }
     }
+    Ok(())
 }
 
 /// Adds what connects the project, or takes it out. `repo` adds what a repo database needs.
@@ -163,11 +166,8 @@ fn apply(dir: &Path, add: bool, repo: bool) -> Result<()> {
         Edit::text(guide, |old| guide_text(old, add))?,
     ];
     if repo {
-        for (name, lines) in [
-            (".gitignore", &IGNORED[..]),
-            (".gitattributes", &ATTRIBUTES),
-        ] {
-            edits.push(Edit::text(top.join(name), |old| Ok(add_lines(old, lines)))?);
+        for (name, line) in [(".gitignore", IGNORED), (".gitattributes", ATTRIBUTES)] {
+            edits.push(Edit::text(top.join(name), |old| Ok(add_line(old, line)))?);
         }
     }
     for edit in edits {
@@ -332,21 +332,18 @@ fn guide_text(old: &str, add: bool) -> Result<String> {
     })
 }
 
-/// Adds the lines that are not there yet.
-fn add_lines(old: &str, lines: &[&str]) -> String {
-    let newline = if old.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut new = old.to_owned();
-    for &line in lines {
-        if old.lines().any(|there| there.trim_end() == line) {
-            continue;
-        }
-        if !new.is_empty() && !new.ends_with('\n') {
-            new.push_str(newline);
-        }
-        new.push_str(line);
-        new.push_str(newline);
+/// Adds a line that is not there yet.
+fn add_line(old: &str, line: &str) -> String {
+    if old.lines().any(|there| there.trim_end() == line) {
+        return old.to_owned();
     }
-    new
+    let newline = if old.contains("\r\n") { "\r\n" } else { "\n" };
+    let end = if old.is_empty() || old.ends_with('\n') {
+        ""
+    } else {
+        newline
+    };
+    format!("{old}{end}{line}{newline}")
 }
 
 fn on_path() -> bool {
