@@ -2368,6 +2368,14 @@ fn compact_is_refused_while_an_event_file_is_not_committed() {
     std::fs::write(exclude, ".work/\n").unwrap();
     repo.put("a0000000", &[line("a0000001", T1, problem("Ignored"))]);
     refused();
+    // A rule added after the files were committed would only hide the new file.
+    restore();
+    let exclude = repo.checkout.join(".git/info/exclude");
+    std::fs::write(exclude, "*.jsonl\n").unwrap();
+    let files = repo.files();
+    let error = repo.fails(&["compact"]);
+    assert!(error.contains("git ignores new files"), "{error}");
+    assert_eq!(repo.files(), files);
 }
 
 // scenario: shared-database/merge after compaction

@@ -171,6 +171,12 @@ pub fn compact(db: &Path, dir: &Path) -> Result<String> {
         "one file would show another history, because some events name each other in a circle, so \
          nothing was changed"
     );
+    // An ignore rule that was added later would leave the new file out of the commit.
+    ensure!(
+        project::git(&top, &["check-ignore", &format!("{FOLDER}/events/{name}")]).is_none(),
+        "git ignores new files in {FOLDER}/events, so nothing was changed. git check-ignore -v \
+         {FOLDER}/events/{name} shows the rule"
+    );
     let events = folder(&top).join("events");
     // The new file comes first: a stop after it only leaves events twice.
     replace_file(&top, &events.join(&name), None, &new)?;
@@ -188,7 +194,8 @@ pub fn compact(db: &Path, dir: &Path) -> Result<String> {
         .with_context(|| {
             format!(
                 "could not remove {}. {FOLDER}/events/{name} is already written. To undo, delete \
-                 it and run git checkout -- {FOLDER}/events",
+                 it, copy aside what another program changed, and run git checkout -- \
+                 {FOLDER}/events",
                 path.display()
             )
         })?;
