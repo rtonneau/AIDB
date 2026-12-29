@@ -1,12 +1,15 @@
 //! The event log and the state calculated from it.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde::Serialize;
+use rmcp::schemars;
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::event::{Change, Context, Event};
 use crate::secret;
@@ -24,8 +27,31 @@ pub struct Store {
 /// A decision in force that a new one might replace.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Related {
+    #[serde(serialize_with = "as_text")]
     pub id: i64,
     pub title: String,
+}
+
+/// An id as a person or a tool gives it: text, with or without a leading `#`, or a number.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+#[schemars(crate = "rmcp::schemars")]
+pub enum Id {
+    Number(i64),
+    Text(String),
+}
+
+impl std::str::FromStr for Id {
+    type Err = std::convert::Infallible;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(Self::Text(text.to_owned()))
+    }
+}
+
+/// How JSON output writes an id.
+pub(crate) fn as_text<S: Serializer>(id: &i64, out: S) -> Result<S::Ok, S::Error> {
+    out.collect_str(id)
 }
 
 /// The per-user database file.
@@ -43,7 +69,7 @@ impl Store {
         let db =
             Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
         db.busy_timeout(Duration::from_secs(10))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        use_wal(&db)?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "secure_delete", "ON")?;
         let mut store = Self { db };
@@ -77,6 +103,20 @@ impl Store {
         Ok(self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+
+    /// The row number that an id stands for. Whether there is such a row is checked where it
+    /// is used.
+    pub fn resolve(&self, id: &Id) -> Result<i64> {
+        match id {
+            Id::Number(number) => Ok(*number),
+            Id::Text(text) => {
+                let number = text.strip_prefix('#').unwrap_or(text);
+                number
+                    .parse()
+                    .map_err(|_| anyhow!("there is no decision or note #{number}"))
+            }
+        }
     }
 
     /// Adds one event and updates the state in the same transaction.
@@ -231,6 +271,22 @@ fn append(tx: &Connection, ctx: &Context, event: &Event) -> Result<i64> {
     let id = tx.last_insert_rowid();
     apply(tx, id)?;
     Ok(id)
+}
+
+/// SQLite doesn't wait for a lock while it switches a new database to WAL, so this does.
+fn use_wal(db: &Connection) -> Result<()> {
+    let started = Instant::now();
+    loop {
+        match db.pragma_update(None, "journal_mode", "WAL") {
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && started.elapsed() < Duration::from_secs(10) =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => return Ok(done?),
+        }
+    }
 }
 
 /// Whole seconds in UTC, so that times sort as text.

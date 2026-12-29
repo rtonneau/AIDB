@@ -4,7 +4,9 @@ Add `--json` to `record`, `recall`, `sync` or `overview` to get one JSON object 
 
 ## Version
 
-Every object starts with `schemaVersion`, now `1`. A new field keeps the version. Renaming or removing a field, or changing what it means, raises it.
+Every object starts with `schemaVersion`, now `2`. A new field keeps the version. Renaming or removing a field, or changing its type or what it means, raises it.
+
+Version 2 writes every id as a string, such as `"7"`. Version 1 wrote it as a number. Where a command or tool takes an id, give it as text, with or without a leading `#`; a number still works.
 
 ## Errors
 
@@ -15,19 +17,19 @@ A failure prints nothing on standard output. The message is text on standard err
 Every `record` subcommand prints the same object.
 
 ```json
-{"schemaVersion":1,"id":2,"hidden":false,"related":[{"id":1,"title":"Use Postgres"}]}
+{"schemaVersion":2,"id":"2","hidden":false,"related":[{"id":"1","title":"Use Postgres"}]}
 ```
 
 | Field | Meaning |
 |---|---|
-| `id` | the number of the new event |
+| `id` | the id of the new event |
 | `hidden` | text that was marked private or looks like a secret was left out |
 | `related` | up to three decisions in force that a new decision might replace. Empty for everything else, and for a decision recorded with `--replaces` |
 
 ## recall
 
 ```json
-{"schemaVersion":1,"project":"github.com/owner/repo","decisions":[{"id":2,"project":"github.com/owner/repo","at":"2026-01-31T09:30:00Z","kind":"decision","noteType":null,"title":"Use SQLite","body":"Local and open to any client","topic":"storage","status":"in force","statusNote":null,"replacedBy":null,"paths":[{"path":"src/db.rs","now":"src/store.rs","exists":true}]}],"others":[],"truncated":false}
+{"schemaVersion":2,"project":"github.com/owner/repo","decisions":[{"id":"2","project":"github.com/owner/repo","at":"2026-01-31T09:30:00Z","kind":"decision","noteType":null,"title":"Use SQLite","body":"Local and open to any client","topic":"storage","status":"in force","statusNote":null,"replacedBy":null,"paths":[{"path":"src/db.rs","now":"src/store.rs","exists":true}]}],"others":[],"truncated":false}
 ```
 
 | Field | Meaning |
@@ -40,7 +42,7 @@ Each entry:
 
 | Field | Meaning |
 |---|---|
-| `id`, `project`, `at` | number, project key and UTC time |
+| `id`, `project`, `at` | id, project key and UTC time |
 | `kind` | `decision`, `note` or `commit` |
 | `noteType` | `finding`, `problem` or `question` for a note, otherwise `null` |
 | `title`, `body`, `topic` | complete text. `body` is a decision's reason or a note's details, and empty for a commit. `topic` can be `null` |
@@ -52,7 +54,7 @@ Each entry:
 ## sync
 
 ```json
-{"schemaVersion":1,"project":"github.com/owner/repo","added":3}
+{"schemaVersion":2,"project":"github.com/owner/repo","added":3}
 ```
 
 | Field | Meaning |
@@ -65,7 +67,7 @@ Each entry:
 The sections of the text overview, with nothing left out or shortened. Text in every field is complete, and every time is UTC.
 
 ```json
-{"schemaVersion":1,"project":"github.com/owner/repo","events":{"count":2,"first":"2026-01-30T08:00:00Z","last":"2026-01-31T09:30:00Z"},"periods":[{"period":"2026-01","events":2}],"lastSession":{"at":"2026-01-31T10:00:00Z","summary":"Set up storage"},"latest":[{"id":2,"at":"2026-01-31T09:30:00Z","kind":"decision","title":"Use SQLite"}],"decisionsInForce":[{"id":2,"at":"2026-01-31T09:30:00Z","title":"Use SQLite","topic":"storage"}],"notInForce":[],"open":[]}
+{"schemaVersion":2,"project":"github.com/owner/repo","events":{"count":2,"first":"2026-01-30T08:00:00Z","last":"2026-01-31T09:30:00Z"},"periods":[{"period":"2026-01","events":2}],"lastSession":{"at":"2026-01-31T10:00:00Z","summary":"Set up storage"},"latest":[{"id":"2","at":"2026-01-31T09:30:00Z","kind":"decision","title":"Use SQLite"}],"decisionsInForce":[{"id":"2","at":"2026-01-31T09:30:00Z","title":"Use SQLite","topic":"storage"}],"notInForce":[],"open":[]}
 ```
 
 | Field | Meaning |

@@ -7,7 +7,7 @@ use rusqlite::{Params, Row, params};
 use serde::Serialize;
 
 use crate::report::Replacement;
-use crate::store::Store;
+use crate::store::{Store, as_text};
 
 /// Claude Code cuts hook output off at 10,000 characters. This leaves room for more.
 pub const MAX_CHARS: usize = 4_000;
@@ -57,6 +57,7 @@ pub struct LastSession {
 
 #[derive(Debug, Serialize)]
 pub struct Latest {
+    #[serde(serialize_with = "as_text")]
     pub id: i64,
     pub at: String,
     pub kind: String,
@@ -65,6 +66,7 @@ pub struct Latest {
 
 #[derive(Debug, Serialize)]
 pub struct InForce {
+    #[serde(serialize_with = "as_text")]
     pub id: i64,
     pub at: String,
     pub title: String,
@@ -74,6 +76,7 @@ pub struct InForce {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotInForce {
+    #[serde(serialize_with = "as_text")]
     pub id: i64,
     pub at: String,
     pub title: String,
@@ -84,6 +87,7 @@ pub struct NotInForce {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Open {
+    #[serde(serialize_with = "as_text")]
     pub id: i64,
     pub at: String,
     pub note_type: String,

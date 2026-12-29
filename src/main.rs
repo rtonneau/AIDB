@@ -9,7 +9,7 @@ use aidb::event::{Change, Context, Event, NoteType};
 use aidb::paths::Checkout;
 use aidb::project::{self, Project};
 use aidb::report::{Ask, to_json};
-use aidb::store::{Store, default_path};
+use aidb::store::{Id, Store, default_path};
 use aidb::{hook, init, mcp};
 
 /// Local project memory: history and decisions in one SQLite database.
@@ -56,7 +56,7 @@ enum Cmd {
     Rebuild,
     /// Remove the text of an event for good, for example a secret.
     Purge {
-        id: i64,
+        id: Id,
         /// Confirm that the text can't be recovered.
         #[arg(long)]
         yes: bool,
@@ -94,7 +94,7 @@ enum Record {
         reason: String,
         /// The earlier decision that this one replaces.
         #[arg(long, value_name = "ID")]
-        replaces: Option<i64>,
+        replaces: Option<Id>,
         #[command(flatten)]
         about: About,
     },
@@ -106,7 +106,7 @@ enum Record {
     Question(Note),
     /// Change the text of a decision or note.
     Amend {
-        id: i64,
+        id: Id,
         #[arg(long)]
         title: Option<String>,
         /// The new reason or details. Use - to read it from standard input.
@@ -123,23 +123,23 @@ enum Record {
     },
     /// Say that a decision or note no longer applies, with nothing in its place.
     Withdraw {
-        id: i64,
+        id: Id,
         #[arg(long)]
         reason: String,
     },
     /// Say that one recorded decision replaces another.
     Replace {
         /// The old decision.
-        id: i64,
+        id: Id,
         /// The decision that replaces it.
         #[arg(long, value_name = "ID")]
-        by: i64,
+        by: Id,
         #[arg(long, default_value = "")]
         reason: String,
     },
     /// Settle a problem or a question.
     Resolve {
-        id: i64,
+        id: Id,
         /// How it was settled.
         #[arg(long)]
         reason: String,
@@ -229,7 +229,7 @@ fn main() -> Result<()> {
                 commit: project::head(&cli.dir),
                 ..Context::default()
             };
-            let event = record.into_event(&mut ctx)?;
+            let event = record.into_event(&store, &mut ctx)?;
             let checkout = Checkout::new(&cli.dir);
             for path in &mut ctx.paths {
                 *path = checkout.normalize(path);
@@ -284,6 +284,7 @@ fn main() -> Result<()> {
         }
         Cmd::Rebuild => println!("Rebuilt from {} events", store.rebuild()?),
         Cmd::Purge { id, yes } => {
+            let id = store.resolve(&id)?;
             ensure!(
                 yes,
                 "this can't be undone. Add --yes to remove the text of #{id}"
@@ -302,11 +303,13 @@ fn main() -> Result<()> {
 }
 
 impl Record {
-    fn into_event(self, ctx: &mut Context) -> Result<Event> {
-        let correction = |target, change, reason| Event::Correction {
-            target,
-            change,
-            reason,
+    fn into_event(self, store: &Store, ctx: &mut Context) -> Result<Event> {
+        let correction = |target: Id, change, reason| -> Result<Event> {
+            Ok(Event::Correction {
+                target: store.resolve(&target)?,
+                change,
+                reason,
+            })
         };
         Ok(match self {
             Self::Decision {
@@ -318,7 +321,7 @@ impl Record {
                 title,
                 reason: text(reason)?,
                 topic: about.apply(ctx),
-                replaces,
+                replaces: replaces.map(|id| store.resolve(&id)).transpose()?,
             },
             Self::Finding(note) => note.into_event(NoteType::Finding, ctx)?,
             Self::Problem(note) => note.into_event(NoteType::Problem, ctx)?,
@@ -333,11 +336,14 @@ impl Record {
             } => {
                 ctx.paths = paths;
                 let body = body.map(text).transpose()?;
-                correction(id, Change::Amend { title, body, topic }, reason)
+                correction(id, Change::Amend { title, body, topic }, reason)?
             }
-            Self::Withdraw { id, reason } => correction(id, Change::Withdraw, reason),
-            Self::Replace { id, by, reason } => correction(id, Change::ReplacedBy { by }, reason),
-            Self::Resolve { id, reason } => correction(id, Change::Resolve, reason),
+            Self::Withdraw { id, reason } => correction(id, Change::Withdraw, reason)?,
+            Self::Replace { id, by, reason } => {
+                let by = store.resolve(&by)?;
+                correction(id, Change::ReplacedBy { by }, reason)?
+            }
+            Self::Resolve { id, reason } => correction(id, Change::Resolve, reason)?,
             Self::Summary { summary, session } => {
                 ctx.session = Some(session);
                 Event::SessionSummary {

@@ -9,11 +9,12 @@ use serde::Serialize;
 use crate::event::{Context, Event};
 use crate::paths::{Checkout, Missing, ends_with, touches};
 use crate::recall::{Hit, Scope};
-use crate::store::{Related, Store};
+use crate::store::{Related, Store, as_text};
 
 /// What recording an event led to.
 #[derive(Debug, Serialize)]
 pub struct Recorded {
+    #[serde(serialize_with = "as_text")]
     pub id: i64,
     /// Some text was marked private or looks like a secret, and was left out.
     pub hidden: bool,
@@ -42,7 +43,7 @@ impl Recorded {
 }
 
 /// The version of the JSON that commands print. See docs/json.md.
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 /// One JSON object with the version first.
 pub fn to_json(data: &impl Serialize) -> Result<String> {
@@ -74,6 +75,7 @@ pub struct Recalled {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
+    #[serde(serialize_with = "as_text")]
     pub id: i64,
     pub project: String,
     pub at: String,
@@ -91,6 +93,7 @@ pub struct Entry {
 /// The newer decision that took the place of one.
 #[derive(Debug, Serialize)]
 pub struct Replacement {
+    #[serde(serialize_with = "as_text")]
     pub id: i64,
     pub title: String,
 }
