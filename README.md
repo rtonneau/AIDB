@@ -77,6 +77,8 @@ Events can't be edited later, so aidb replaces secrets with `[private]` before i
 
 It can't recognize a password in an ordinary sentence. If one gets in anyway, use `aidb purge`.
 
+For scripts, `record`, `recall`, `sync` and `overview` accept `--json`. See [JSON output](docs/json.md).
+
 ## Query it from outside
 
 `aidb path` prints where the database is. Set `AIDB_PATH` to keep it elsewhere. Any SQLite client can read these views:

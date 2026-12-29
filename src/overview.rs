@@ -3,8 +3,10 @@
 use std::fmt::Write as _;
 
 use anyhow::Result;
-use rusqlite::{Row, params};
+use rusqlite::{Params, Row, params};
+use serde::Serialize;
 
+use crate::report::Replacement;
 use crate::store::Store;
 
 /// Claude Code cuts hook output off at 10,000 characters. This leaves room for more.
@@ -18,206 +20,382 @@ const MAX_TOPICS: usize = 10;
 /// Kept free for the line that counts what is left out.
 const TOPIC_LINE: usize = 300;
 
+/// The overview as data: the same sections, complete.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    pub project: String,
+    pub events: Span,
+    /// Months when the history is within one year, otherwise years. Newest first.
+    pub periods: Vec<Period>,
+    pub last_session: Option<LastSession>,
+    pub latest: Vec<Latest>,
+    pub decisions_in_force: Vec<InForce>,
+    pub not_in_force: Vec<NotInForce>,
+    pub open: Vec<Open>,
+}
+
+/// How many entries there are, and when the first and last were.
+#[derive(Debug, Serialize)]
+pub struct Span {
+    pub count: i64,
+    pub first: Option<String>,
+    pub last: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Period {
+    pub period: String,
+    pub events: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LastSession {
+    pub at: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Latest {
+    pub id: i64,
+    pub at: String,
+    pub kind: String,
+    pub title: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InForce {
+    pub id: i64,
+    pub at: String,
+    pub title: String,
+    pub topic: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotInForce {
+    pub id: i64,
+    pub at: String,
+    pub title: String,
+    pub status: String,
+    pub replaced_by: Option<Replacement>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Open {
+    pub id: i64,
+    pub at: String,
+    pub note_type: String,
+    pub title: String,
+}
+
+const NOT_IN_FORCE: &str = "kind = 'decision' AND status <> 'in force'";
+const OPEN: &str = "kind = 'note' AND status = 'open'";
+
 impl Store {
     pub fn overview(&self, project: &str) -> Result<String> {
-        let (count, first, last): (i64, Option<String>, Option<String>) = self.db.query_row(
-            "SELECT count(*), min(at), max(at) FROM entry WHERE project = ?1",
-            [project],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        let span = self.span(project)?;
         let name = clip(project, MAX_TITLE);
-        let (Some(first), Some(last)) = (first, last) else {
+        let (Some(first), Some(last)) = (&span.first, &span.last) else {
             return Ok(format!(
                 "# {name}\nNothing is recorded for this project yet.\n"
             ));
         };
 
         let mut top = format!(
-            "# {name}\n{count} events, {} to {}\n",
-            day(&first),
-            day(&last)
+            "# {name}\n{} events, {} to {}\n",
+            span.count,
+            day(first),
+            day(last)
         );
-        self.periods(project, first[..4] == last[..4], &mut top)?;
-        self.last_session(project, &mut top)?;
-        let latest = self.lines(
-            "SELECT at, kind, title FROM entry WHERE project = ?1
-             ORDER BY at DESC, id DESC LIMIT ?2",
-            project,
-            MAX_LATEST,
-            |r| {
-                let (at, kind, title): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-                let kind = if kind == "commit" {
-                    String::new()
-                } else {
-                    format!("{kind}: ")
-                };
-                Ok(format!("- {} {kind}{}", day(&at), clip(&title, MAX_TITLE)))
-            },
-        )?;
-        section(&mut top, "Latest", &latest);
-
-        let mut bottom = String::new();
-        self.counted_section(
-            &mut bottom,
-            "No longer in force",
-            "kind = 'decision' AND status <> 'in force'",
-            MAX_REPLACED,
-            project,
-        )?;
-        self.counted_section(
-            &mut bottom,
-            "Open problems and questions",
-            "kind = 'note' AND status = 'open'",
-            MAX_OPEN,
-            project,
-        )?;
-
-        let room = MAX_CHARS.saturating_sub(top.chars().count() + bottom.chars().count());
-        let decisions = self.decisions(project, room)?;
-        Ok(format!("{top}{decisions}{bottom}"))
-    }
-
-    fn periods(&self, project: &str, one_year: bool, out: &mut String) -> Result<()> {
-        let (label, len) = if one_year { ("month", 7) } else { ("year", 4) };
-        let mut stmt = self.db.prepare(
-            "SELECT substr(at, 1, ?2) AS period, count(*) FROM entry WHERE project = ?1
-             GROUP BY period ORDER BY period DESC",
-        )?;
-        let periods: Vec<(String, i64)> = stmt
-            .query_map(params![project, len], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
+        let (label, periods) = self.periods(project, &span)?;
         let (recent, earlier) = periods.split_at(periods.len().min(MAX_PERIODS));
-        let mut parts: Vec<_> = recent.iter().map(|(p, n)| format!("{p}: {n}")).collect();
+        let mut parts: Vec<_> = recent
+            .iter()
+            .map(|p| format!("{}: {}", p.period, p.events))
+            .collect();
         if !earlier.is_empty() {
             parts.push(format!(
                 "before: {}",
-                earlier.iter().map(|(_, n)| n).sum::<i64>()
+                earlier.iter().map(|p| p.events).sum::<i64>()
             ));
         }
-        writeln!(out, "Events per {label}: {}", parts.join(", "))?;
-        Ok(())
+        writeln!(top, "Events per {label}: {}", parts.join(", "))?;
+
+        let summary: Vec<_> = self
+            .last_session(project)?
+            .iter()
+            .map(|s| format!("{}: {}", day(&s.at), clip(&s.summary, 400)))
+            .collect();
+        section(&mut top, "Last session", &summary);
+
+        let latest: Vec<_> = self
+            .latest(project)?
+            .iter()
+            .map(|l| {
+                let kind = if l.kind == "commit" {
+                    String::new()
+                } else {
+                    format!("{}: ", l.kind)
+                };
+                format!("- {} {kind}{}", day(&l.at), clip(&l.title, MAX_TITLE))
+            })
+            .collect();
+        section(&mut top, "Latest", &latest);
+
+        let mut bottom = String::new();
+        let old = self.not_in_force(project, Some(MAX_REPLACED))?;
+        let old: Vec<_> = old
+            .iter()
+            .map(|d| {
+                let end = match &d.replaced_by {
+                    Some(by) => format!(", replaced by #{} {}", by.id, clip(&by.title, 60)),
+                    None => format!(", {}", d.status),
+                };
+                format!("- #{} {}{end}", d.id, clip(&d.title, MAX_TITLE))
+            })
+            .collect();
+        counted_section(
+            &mut bottom,
+            "No longer in force",
+            self.count(project, NOT_IN_FORCE)?,
+            old,
+        );
+        let open = self.open_notes(project, Some(MAX_OPEN))?;
+        let open: Vec<_> = open
+            .iter()
+            .map(|n| format!("- #{} {}", n.id, clip(&n.title, MAX_TITLE)))
+            .collect();
+        counted_section(
+            &mut bottom,
+            "Open problems and questions",
+            self.count(project, OPEN)?,
+            open,
+        );
+
+        let room = MAX_CHARS.saturating_sub(top.chars().count() + bottom.chars().count());
+        let decisions = decisions(&self.in_force(project)?, room)?;
+        Ok(format!("{top}{decisions}{bottom}"))
     }
 
-    fn last_session(&self, project: &str, out: &mut String) -> Result<()> {
-        let summary = self.lines(
-            "SELECT coalesce(ended_at, started_at) AS at, summary FROM session
-             WHERE project = ?1 AND summary IS NOT NULL ORDER BY at DESC LIMIT ?2",
-            project,
-            1,
+    /// The same sections as `overview`, with nothing left out or shortened.
+    pub fn overview_data(&self, project: &str) -> Result<Overview> {
+        let events = self.span(project)?;
+        let (_, periods) = self.periods(project, &events)?;
+        Ok(Overview {
+            project: project.to_owned(),
+            events,
+            periods,
+            last_session: self.last_session(project)?,
+            latest: self.latest(project)?,
+            decisions_in_force: self.in_force(project)?,
+            not_in_force: self.not_in_force(project, None)?,
+            open: self.open_notes(project, None)?,
+        })
+    }
+
+    fn span(&self, project: &str) -> Result<Span> {
+        Ok(self.db.query_row(
+            "SELECT count(*), min(at), max(at) FROM entry WHERE project = ?1",
+            [project],
             |r| {
-                let (at, summary): (String, String) = (r.get(0)?, r.get(1)?);
-                Ok(format!("{}: {}", day(&at), clip(&summary, 400)))
+                Ok(Span {
+                    count: r.get(0)?,
+                    first: r.get(1)?,
+                    last: r.get(2)?,
+                })
+            },
+        )?)
+    }
+
+    /// The word for a period, and how many entries each one has.
+    fn periods(&self, project: &str, span: &Span) -> Result<(&'static str, Vec<Period>)> {
+        let year =
+            |at: &Option<String>| at.as_deref().and_then(|at| at.get(..4).map(str::to_owned));
+        let (label, len) = if year(&span.first) == year(&span.last) {
+            ("month", 7)
+        } else {
+            ("year", 4)
+        };
+        let periods = self.rows(
+            "SELECT substr(at, 1, ?2) AS period, count(*) FROM entry WHERE project = ?1
+             GROUP BY period ORDER BY period DESC",
+            params![project, len],
+            |r| {
+                Ok(Period {
+                    period: r.get(0)?,
+                    events: r.get(1)?,
+                })
             },
         )?;
-        section(out, "Last session", &summary);
-        Ok(())
+        Ok((label, periods))
     }
 
-    /// Lists the newest decisions that fit, and counts the others by topic.
-    fn decisions(&self, project: &str, room: usize) -> Result<String> {
-        let mut stmt = self.db.prepare(
-            "SELECT id, title, topic FROM entry
+    fn last_session(&self, project: &str) -> Result<Option<LastSession>> {
+        let sessions = self.rows(
+            "SELECT coalesce(ended_at, started_at) AS at, summary FROM session
+             WHERE project = ?1 AND summary IS NOT NULL ORDER BY at DESC LIMIT 1",
+            [project],
+            |r| {
+                Ok(LastSession {
+                    at: r.get(0)?,
+                    summary: r.get(1)?,
+                })
+            },
+        )?;
+        Ok(sessions.into_iter().next())
+    }
+
+    fn latest(&self, project: &str) -> Result<Vec<Latest>> {
+        self.rows(
+            "SELECT id, at, kind, title FROM entry WHERE project = ?1
+             ORDER BY at DESC, id DESC LIMIT ?2",
+            params![project, MAX_LATEST as i64],
+            |r| {
+                Ok(Latest {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                    kind: r.get(2)?,
+                    title: r.get(3)?,
+                })
+            },
+        )
+    }
+
+    fn in_force(&self, project: &str) -> Result<Vec<InForce>> {
+        self.rows(
+            "SELECT id, at, title, topic FROM entry
              WHERE project = ?1 AND kind = 'decision' AND status = 'in force'
              ORDER BY at DESC, id DESC",
-        )?;
-        let all: Vec<(String, Option<String>)> = stmt
-            .query_map([project], |r| {
-                let (id, title): (i64, String) = (r.get(0)?, r.get(1)?);
-                let topic: Option<String> = r.get(2)?;
-                let prefix = topic
-                    .as_ref()
-                    .map_or(String::new(), |t| format!("{}: ", clip(t, 30)));
-                Ok((
-                    format!("- #{id} {prefix}{}", clip(&title, MAX_TITLE)),
-                    topic,
-                ))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        if all.is_empty() {
-            return Ok(String::new());
-        }
-        let mut out = format!("\n## Decisions in force ({})\n", all.len());
-        let mut used = out.chars().count();
-        let mut shown = 0;
-        for (i, (line, _)) in all.iter().enumerate() {
-            let is_last = i + 1 == all.len();
-            let limit = room.saturating_sub(if is_last { 0 } else { TOPIC_LINE });
-            let next = used + line.chars().count() + 1;
-            if next > limit {
-                break;
-            }
-            writeln!(out, "{line}")?;
-            used = next;
-            shown += 1;
-        }
-        let left_out = &all[shown..];
-        if !left_out.is_empty() {
-            writeln!(
-                out,
-                "{}",
-                by_topic(left_out.iter().map(|(_, t)| t.as_deref()))
-            )?;
-        }
-        Ok(out)
+            [project],
+            |r| {
+                Ok(InForce {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                    title: r.get(2)?,
+                    topic: r.get(3)?,
+                })
+            },
+        )
     }
 
-    fn counted_section(
-        &self,
-        out: &mut String,
-        heading: &str,
-        filter: &str,
-        limit: usize,
-        project: &str,
-    ) -> Result<()> {
-        let count: i64 = self.db.query_row(
+    /// The newest first, all of them when there is no limit.
+    fn not_in_force(&self, project: &str, limit: Option<usize>) -> Result<Vec<NotInForce>> {
+        self.rows(
+            &format!(
+                "SELECT e.id, e.at, e.title, e.status, r.id, r.title FROM entry e
+                 LEFT JOIN entry r ON r.id = e.replaced_by
+                 WHERE e.id IN (SELECT id FROM entry WHERE project = ?1 AND {NOT_IN_FORCE})
+                 ORDER BY e.at DESC, e.id DESC LIMIT ?2"
+            ),
+            params![project, sql_limit(limit)],
+            |r| {
+                let newer: Option<i64> = r.get(4)?;
+                Ok(NotInForce {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                    title: r.get(2)?,
+                    status: r.get(3)?,
+                    replaced_by: match newer {
+                        Some(id) => Some(Replacement {
+                            id,
+                            title: r.get(5)?,
+                        }),
+                        None => None,
+                    },
+                })
+            },
+        )
+    }
+
+    fn open_notes(&self, project: &str, limit: Option<usize>) -> Result<Vec<Open>> {
+        self.rows(
+            &format!(
+                "SELECT id, at, note_type, title FROM entry WHERE project = ?1 AND {OPEN}
+                 ORDER BY at DESC, id DESC LIMIT ?2"
+            ),
+            params![project, sql_limit(limit)],
+            |r| {
+                Ok(Open {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                    note_type: r.get(2)?,
+                    title: r.get(3)?,
+                })
+            },
+        )
+    }
+
+    fn count(&self, project: &str, filter: &str) -> Result<i64> {
+        Ok(self.db.query_row(
             &format!("SELECT count(*) FROM entry WHERE project = ?1 AND {filter}"),
             [project],
             |r| r.get(0),
-        )?;
-        let mut lines = self.lines(
-            &format!(
-                "SELECT e.id, e.title, e.status, r.id, r.title FROM entry e
-                 LEFT JOIN entry r ON r.id = e.replaced_by
-                 WHERE e.id IN (SELECT id FROM entry WHERE project = ?1 AND {filter})
-                 ORDER BY e.at DESC, e.id DESC LIMIT ?2"
-            ),
-            project,
-            limit,
-            |r| {
-                let (id, title, status): (i64, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-                let newer: Option<(i64, String)> = match r.get(3)? {
-                    Some(newer) => Some((newer, r.get(4)?)),
-                    None => None,
-                };
-                let end = match newer {
-                    Some((newer, by)) => format!(", replaced by #{newer} {}", clip(&by, 60)),
-                    None if status == "open" => String::new(),
-                    None => format!(", {status}"),
-                };
-                Ok(format!("- #{id} {}{end}", clip(&title, MAX_TITLE)))
-            },
-        )?;
-        let more = count - lines.len() as i64;
-        if more > 0 {
-            lines.push(format!("- {more} older not shown"));
-        }
-        section(out, &format!("{heading} ({count})"), &lines);
-        Ok(())
+        )?)
     }
 
-    fn lines(
+    fn rows<T>(
         &self,
         sql: &str,
-        project: &str,
-        limit: usize,
-        line: impl FnMut(&Row<'_>) -> rusqlite::Result<String>,
-    ) -> Result<Vec<String>> {
+        params: impl Params,
+        row: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>> {
         Ok(self
             .db
             .prepare(sql)?
-            .query_map(params![project, limit as i64], line)?
+            .query_map(params, row)?
             .collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// SQLite takes a negative limit as none.
+fn sql_limit(limit: Option<usize>) -> i64 {
+    limit.map_or(-1, |limit| limit as i64)
+}
+
+/// Lists the newest decisions that fit, and counts the others by topic.
+fn decisions(all: &[InForce], room: usize) -> Result<String> {
+    if all.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = format!("\n## Decisions in force ({})\n", all.len());
+    let mut used = out.chars().count();
+    let mut shown = 0;
+    for (i, decision) in all.iter().enumerate() {
+        let prefix = decision
+            .topic
+            .as_ref()
+            .map_or(String::new(), |t| format!("{}: ", clip(t, 30)));
+        let title = clip(&decision.title, MAX_TITLE);
+        let line = format!("- #{} {prefix}{title}", decision.id);
+        let is_last = i + 1 == all.len();
+        let limit = room.saturating_sub(if is_last { 0 } else { TOPIC_LINE });
+        let next = used + line.chars().count() + 1;
+        if next > limit {
+            break;
+        }
+        writeln!(out, "{line}")?;
+        used = next;
+        shown += 1;
+    }
+    let left_out = &all[shown..];
+    if !left_out.is_empty() {
+        writeln!(
+            out,
+            "{}",
+            by_topic(left_out.iter().map(|d| d.topic.as_deref()))
+        )?;
+    }
+    Ok(out)
+}
+
+fn counted_section(out: &mut String, heading: &str, count: i64, mut lines: Vec<String>) {
+    let more = count - lines.len() as i64;
+    if more > 0 {
+        lines.push(format!("- {more} older not shown"));
+    }
+    section(out, &format!("{heading} ({count})"), &lines);
 }
 
 fn section(out: &mut String, heading: &str, lines: &[String]) {

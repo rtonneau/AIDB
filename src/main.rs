@@ -3,11 +3,12 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
 
 use aidb::event::{Change, Context, Event, NoteType};
 use aidb::paths::Checkout;
 use aidb::project::{self, Project};
-use aidb::report::Ask;
+use aidb::report::{Ask, to_json};
 use aidb::store::{Store, default_path};
 use aidb::{hook, init, mcp};
 
@@ -21,6 +22,9 @@ struct Cli {
     /// The project's folder.
     #[arg(short = 'C', long, global = true, default_value = ".")]
     dir: PathBuf,
+    /// Print one JSON object, for scripts. Only for record, recall, sync and overview.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -71,6 +75,13 @@ enum Cmd {
     /// Handle a Claude Code event. Claude Code runs this itself.
     #[command(hide = true)]
     Hook { event: hook::Moment },
+}
+
+/// What `sync --json` prints.
+#[derive(Serialize)]
+struct Synced {
+    project: String,
+    added: usize,
 }
 
 #[derive(Subcommand)]
@@ -187,6 +198,15 @@ fn main() -> Result<()> {
         }
         error.exit()
     });
+    // Before anything is opened or changed.
+    ensure!(
+        !cli.json
+            || matches!(
+                cli.command,
+                Cmd::Record(_) | Cmd::Recall { .. } | Cmd::Sync | Cmd::Overview
+            ),
+        "--json works with record, recall, sync and overview"
+    );
     let path = match cli.db {
         Some(path) => path,
         None => default_path()?,
@@ -214,8 +234,12 @@ fn main() -> Result<()> {
             for path in &mut ctx.paths {
                 *path = checkout.normalize(path);
             }
-            let how = "run: aidb record replace <ID> --by";
-            println!("{}", store.record(&ctx, &event, how)?);
+            let recorded = store.record(&ctx, &event)?;
+            if cli.json {
+                println!("{}", to_json(&recorded)?);
+            } else {
+                println!("{}", recorded.text("run: aidb record replace <ID> --by"));
+            }
         }
         Cmd::Recall {
             query,
@@ -236,15 +260,27 @@ fn main() -> Result<()> {
                 checkout: &Checkout::new(&cli.dir),
                 limit,
             };
-            println!("{}", store.recall_text(&ask)?);
+            if cli.json {
+                println!("{}", to_json(&store.recall_data(&ask)?)?);
+            } else {
+                println!("{}", store.recall_text(&ask)?);
+            }
         }
         Cmd::Overview => {
             let project = Project::find(&cli.dir)?.register(&mut store)?;
-            print!("{}", store.overview(&project)?);
+            if cli.json {
+                println!("{}", to_json(&store.overview_data(&project)?)?);
+            } else {
+                print!("{}", store.overview(&project)?);
+            }
         }
         Cmd::Sync => {
-            let (_, added) = project::sync(&mut store, &cli.dir)?;
-            println!("Added {added} commits");
+            let (project, added) = project::sync(&mut store, &cli.dir)?;
+            if cli.json {
+                println!("{}", to_json(&Synced { project, added })?);
+            } else {
+                println!("Added {added} commits");
+            }
         }
         Cmd::Rebuild => println!("Rebuilt from {} events", store.rebuild()?),
         Cmd::Purge { id, yes } => {

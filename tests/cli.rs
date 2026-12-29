@@ -570,3 +570,332 @@ fn the_files_of_a_decision_can_be_set_later() {
             .starts_with("Nothing")
     );
 }
+
+#[test]
+fn a_record_lists_related_decisions_in_these_words() {
+    let cli = Cli::new();
+    let decide = |title| {
+        let args = [
+            "record", "decision", title, "--reason", "Why", "--topic", "db",
+        ];
+        cli.run(&args)
+    };
+    decide("Use Postgres");
+    assert_eq!(
+        decide("Use SQLite"),
+        "Recorded #2\nRelated decisions still in force:\n- #1 Use Postgres\n\
+         If #2 replaces one of them, run: aidb record replace <ID> --by 2\n"
+    );
+}
+
+/// Runs with --json and reads the one object that is printed.
+fn json_of(cli: &Cli, args: &[&str]) -> Value {
+    let out = cli.command(cli.repo.path(), args).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+// scenario: command-line/record as JSON
+#[test]
+fn record_prints_json() {
+    let cli = Cli::new();
+    let record = |args: &[&str]| json_of(&cli, &[&["record"], args, &["--json"]].concat());
+    let done = |id| json!({ "schemaVersion": 1, "id": id, "hidden": false, "related": [] });
+    let decide = |title| record(&["decision", title, "--reason", "Why", "--topic", "db"]);
+    assert_eq!(decide("Use Postgres"), done(1));
+    assert_eq!(
+        decide("Use SQLite"),
+        json!({ "schemaVersion": 1, "id": 2, "hidden": false,
+            "related": [{ "id": 1, "title": "Use Postgres" }] })
+    );
+    assert_eq!(record(&["replace", "1", "--by", "2"]), done(3));
+    assert_eq!(record(&["amend", "2", "--body", "Local"]), done(4));
+    assert_eq!(record(&["withdraw", "2", "--reason", "Gone"]), done(5));
+    assert_eq!(record(&["problem", "Slow"]), done(6));
+    assert_eq!(record(&["resolve", "6", "--reason", "Cached"]), done(7));
+    assert_eq!(record(&["finding", "Fast"]), done(8));
+    assert_eq!(record(&["question", "Why?"]), done(9));
+    assert_eq!(record(&["session-start", "--session", "s"]), done(10));
+    assert_eq!(record(&["summary", "Done", "--session", "s"]), done(11));
+    assert_eq!(record(&["session-end", "--session", "s"]), done(12));
+    assert_eq!(
+        record(&["finding", "Key", "--body", "<private>x</private>"])["hidden"],
+        true
+    );
+}
+
+// scenario: command-line/sync as JSON
+#[test]
+fn sync_prints_json() {
+    let cli = Cli::new();
+    cli.git(&["remote", "add", "origin", "git@github.com:o/app.git"]);
+    let synced =
+        |added| json!({ "schemaVersion": 1, "project": "github.com/o/app", "added": added });
+    assert_eq!(json_of(&cli, &["sync", "--json"]), synced(1));
+    assert_eq!(json_of(&cli, &["--json", "sync"]), synced(0));
+}
+
+// scenario: command-line/unsupported command
+#[test]
+fn other_commands_refuse_json_before_doing_anything() {
+    let cli = Cli::new();
+    for args in [
+        &["rebuild"][..],
+        &["purge", "1", "--yes"],
+        &["path"],
+        &["init"],
+        &["init", "--undo"],
+        &["mcp"],
+        &["hook", "remind"],
+    ] {
+        let args = [args, &["--json"]].concat();
+        let out = cli.command(cli.repo.path(), &args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("--json works with record, recall, sync and overview"),
+            "{error}"
+        );
+    }
+    assert!(!cli.home.path().join("new folder").exists());
+    assert!(!cli.repo.path().join(".claude").exists());
+    assert!(!cli.repo.path().join("CLAUDE.md").exists());
+}
+
+// scenario: command-line/failure with JSON
+#[test]
+fn a_failure_with_json_is_text_on_stderr() {
+    let cli = Cli::new();
+    let args = ["record", "resolve", "9", "--reason", "x", "--json"];
+    let out = cli.command(cli.repo.path(), &args).output().unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("there is no decision or note #9"), "{error}");
+}
+
+#[test]
+fn recall_past_its_limit_answers_in_these_words() {
+    let cli = Cli::new();
+    for title in ["Apple one", "Apple two"] {
+        cli.run(&[
+            "record", "decision", title, "--reason", "Why", "--path", "a.rs",
+        ]);
+    }
+    for (query, hit) in [("apple", "#1 Apple one"), ("a.rs", "#2 Apple two")] {
+        let found = cli.run(&["recall", query, "--limit", "1"]);
+        // The second line under the heading starts with the day.
+        let (before, after) = found.split_once("\n  ").unwrap();
+        assert_eq!(
+            format!("{before}\n  DAY{}", &after[10..]),
+            format!(
+                "## Decisions\n\n{hit}\n  DAY | decision | in force\n  Why\n  \
+                 Files: a.rs (not there now)\n"
+            )
+        );
+    }
+}
+
+// scenario: command-line/recall as JSON
+#[test]
+fn recall_prints_json() {
+    let cli = Cli::new();
+    cli.write("src/a.rs", "fn a() {}\n");
+    cli.git(&["add", "."]);
+    cli.commit("Add a");
+    let long = "word ".repeat(200);
+    let decide = |title| {
+        cli.run(&[
+            "record", "decision", title, "--reason", &long, "--path", "src/a.rs",
+        ]);
+    };
+    decide("Apple one");
+    decide("Apple two");
+    cli.run(&["record", "replace", "1", "--by", "2"]);
+    cli.run(&["record", "problem", "Apple rot"]);
+    cli.git(&["mv", "src/a.rs", "src/b.rs"]);
+    cli.commit("Move a");
+
+    let found = json_of(&cli, &["recall", "apple", "--json"]);
+    assert_eq!(found["schemaVersion"], 1);
+    assert_eq!(found["truncated"], false);
+    assert!(found["project"].is_string());
+    let old = found["decisions"].as_array().unwrap();
+    let old = old.iter().find(|entry| entry["id"] == 1).unwrap();
+    assert_eq!(old["replacedBy"], json!({ "id": 2, "title": "Apple two" }));
+    assert_eq!(old["status"], "replaced");
+    assert_eq!(old["body"].as_str().unwrap().trim(), long.trim());
+    assert_eq!(old["at"].as_str().unwrap().len(), 20);
+    assert_eq!(
+        old["paths"],
+        json!([{ "path": "src/a.rs", "now": "src/b.rs", "exists": true }])
+    );
+    let note = &found["others"][0];
+    assert_eq!(note["kind"], "note");
+    assert_eq!(note["noteType"], "problem");
+    assert_eq!(note["paths"], json!([]));
+
+    let all = json_of(&cli, &["recall", "--all", "apple", "--json"]);
+    assert_eq!(all["project"], Value::Null);
+    assert_eq!(all["decisions"][0]["paths"][0]["exists"], Value::Null);
+
+    let none = json_of(&cli, &["recall", "zebra", "--json"]);
+    assert_eq!(none["decisions"], json!([]));
+    assert_eq!(none["others"], json!([]));
+    assert_eq!(none["truncated"], false);
+
+    let by_path = json_of(&cli, &["recall", "--path", "src/b.rs", "--json"]);
+    assert_eq!(by_path["decisions"][0]["id"], 2);
+    assert_eq!(by_path["decisions"][1]["id"], 1);
+}
+
+#[test]
+fn recall_says_when_the_limit_cut_it_off() {
+    let cli = Cli::new();
+    for title in ["Apple one", "Apple two"] {
+        cli.run(&[
+            "record", "decision", title, "--reason", "Why", "--path", "a.rs",
+        ]);
+    }
+    // Found by the file name as well as by the text.
+    for ask in [
+        &["apple"][..],
+        &["a.rs"],
+        &["--path", "a.rs"],
+        &["--all", "apple"],
+    ] {
+        for (limit, cut, shown) in [("2", false, 2), ("1", true, 1)] {
+            let args = [&["recall", "--json", "--limit", limit], ask].concat();
+            let found = json_of(&cli, &args);
+            assert_eq!(found["truncated"], cut, "{args:?}");
+            assert_eq!(found["decisions"].as_array().unwrap().len(), shown);
+        }
+    }
+    // A file name finds one, and the other words find one more.
+    cli.run(&["record", "decision", "Pear", "--reason", "Why"]);
+    let found = json_of(&cli, &["recall", "a.rs", "pear", "--limit", "2", "--json"]);
+    assert_eq!(found["truncated"], true);
+}
+
+/// The day that the last entry was recorded.
+fn json_day(cli: &Cli) -> String {
+    let shown = cli.run(&["overview"]);
+    let (_, days) = shown.split_once(" events, ").unwrap();
+    days[..10].to_owned()
+}
+
+#[test]
+fn a_full_overview_reads_like_this() {
+    let cli = Cli::new();
+    cli.git(&["remote", "add", "origin", "https://github.com/o/app.git"]);
+    for args in [
+        &[
+            "decision",
+            "Use Postgres",
+            "--reason",
+            "Known",
+            "--topic",
+            "db",
+        ][..],
+        &[
+            "decision",
+            "Use SQLite",
+            "--reason",
+            "Local",
+            "--replaces",
+            "1",
+        ],
+        &["problem", "Slow start"],
+        &["summary", "Set up storage", "--session", "s"],
+    ] {
+        cli.run(&[&["record"], args].concat());
+    }
+    let found = json_day(&cli);
+    let shown = cli.run(&["overview"]).replace(&found, "DAY");
+    assert_eq!(
+        shown.replace(&found[..7], "MONTH"),
+        "# github.com/o/app\n3 events, DAY to DAY\nEvents per month: MONTH: 3\n\n\
+         ## Last session\nDAY: Set up storage\n\n\
+         ## Latest\n- DAY note: Slow start\n- DAY decision: Use SQLite\n\
+         - DAY decision: Use Postgres\n\n\
+         ## Decisions in force (1)\n- #2 Use SQLite\n\n\
+         ## No longer in force (1)\n- #1 Use Postgres, replaced by #2 Use SQLite\n\n\
+         ## Open problems and questions (1)\n- #3 Slow start\n"
+    );
+}
+
+// scenario: command-line/overview as JSON
+#[test]
+fn overview_prints_json_with_complete_lists() {
+    let cli = Cli::new();
+    let empty = tempfile::tempdir().unwrap();
+    let out = cli
+        .command(empty.path(), &["overview", "--json"])
+        .output()
+        .unwrap();
+    let none: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        none["events"],
+        json!({ "count": 0, "first": null, "last": null })
+    );
+    for list in [
+        "periods",
+        "latest",
+        "decisionsInForce",
+        "notInForce",
+        "open",
+    ] {
+        assert_eq!(none[list], json!([]), "{list}");
+    }
+    assert_eq!(none["lastSession"], Value::Null);
+
+    cli.run(&["sync"]);
+    let long = "title ".repeat(30).trim().to_owned();
+    let summary = "done ".repeat(100).trim().to_owned();
+    // More of each than the text shows.
+    for n in 0..7 {
+        let title = format!("Old {n} {long}");
+        cli.run(&["record", "decision", &title, "--reason", "Why"]);
+        // After the commit, each decision is followed by its withdrawal.
+        let id = (2 + 2 * n).to_string();
+        cli.run(&["record", "withdraw", &id, "--reason", "Gone"]);
+    }
+    for n in 0..8 {
+        cli.run(&["record", "problem", &format!("Problem {n}")]);
+    }
+    cli.run(&[
+        "record", "decision", &long, "--reason", "Why", "--topic", "db",
+    ]);
+    cli.run(&["record", "summary", &summary, "--session", "s"]);
+
+    let data = json_of(&cli, &["overview", "--json"]);
+    let text = cli.run(&["overview"]);
+    assert_eq!(data["events"]["count"], 17);
+    assert_eq!(data["events"]["last"].as_str().unwrap().len(), 20);
+    assert_eq!(data["periods"][0]["events"], 17);
+    assert_eq!(data["lastSession"]["summary"], summary);
+    assert_eq!(data["latest"].as_array().unwrap().len(), 8);
+    assert_eq!(data["latest"][0]["title"], long);
+    assert_eq!(data["decisionsInForce"][0]["title"], long);
+    assert_eq!(data["decisionsInForce"][0]["topic"], "db");
+    assert_eq!(data["notInForce"][0]["status"], "withdrawn");
+    assert_eq!(data["notInForce"][0]["replacedBy"], Value::Null);
+    assert_eq!(data["open"][0]["noteType"], "problem");
+
+    // The same entries in the same order, with the counts in the headings.
+    for (list, heading) in [
+        ("decisionsInForce", "Decisions in force"),
+        ("notInForce", "No longer in force"),
+        ("open", "Open problems and questions"),
+    ] {
+        let entries = data[list].as_array().unwrap();
+        let (_, section) = text
+            .split_once(&format!("## {heading} ({})\n", entries.len()))
+            .unwrap_or_else(|| panic!("{heading}: {text}"));
+        let lines = section.lines().take_while(|line| line.starts_with("- #"));
+        for (line, entry) in lines.zip(entries) {
+            assert!(line.starts_with(&format!("- #{} ", entry["id"])), "{line}");
+        }
+    }
+}
