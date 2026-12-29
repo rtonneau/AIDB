@@ -202,6 +202,30 @@
         "ticket": "02-repo-database",
         "commit": "f55cab8"
       }
+    },
+    {
+      "at": "2026-12-29T10:29:54.272Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-git-changes-and-purge.md",
+        "03-implement/03-git-changes-and-purge/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-git-changes-and-purge"
+      }
+    },
+    {
+      "at": "2026-12-29T10:58:31.760Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/03-git-changes-and-purge/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-git-changes-and-purge",
+        "commit": "ef27bea"
+      }
     }
   ],
   "start_commit": "fb6a3ed0708f780c15db2b7da0ae4bc4a92310fd",
