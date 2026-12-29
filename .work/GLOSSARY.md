@@ -23,6 +23,14 @@ _Avoid_: the other words people use for it
 A committed file of a repo database that holds authored events. It grows until git has committed it, and only a purge or compaction changes it after that.
 _Avoid_: log file, segment, batch
 
+**Requirement version**:
+One text that a requirement of a living spec had, stored as an entry. A capability's requirement has one version in force; earlier ones are replaced or withdrawn.
+_Avoid_: spec entry, requirement snapshot, revision
+
+**Spec link**:
+The link from a gps step, or from a requirement version, to the spec file of its capability, `.work/specs/<capability>/spec.md`.
+_Avoid_: spec reference, spec path
+
 **Compaction**:
 Combining the event files into one, which holds the same events.
 _Avoid_: merge, squash
