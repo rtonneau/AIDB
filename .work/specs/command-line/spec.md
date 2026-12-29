@@ -73,11 +73,11 @@ The record, recall, sync and overview commands SHALL accept --json and then prin
 - WHEN a command with --json fails
 - THEN the error is text on stderr, nothing is printed on stdout and the exit code is not zero
 
-### Requirement: gps and merge commands
+### Requirement: gps and compact commands
 
-The aidb program SHALL also offer gps record, gps import and merge.
+The aidb program SHALL also offer gps record, gps import and compact.
 
-#### Scenario: merge from git
+#### Scenario: compact from the command line
 
-- WHEN git runs merge with the three files
-- THEN the result is written over the current side's file
+- WHEN compact is run in a project without a repo database
+- THEN it is refused and nothing changes

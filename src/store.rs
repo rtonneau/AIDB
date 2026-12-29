@@ -29,7 +29,7 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 
 pub struct Store {
     pub(crate) db: Connection,
-    /// The committed file, when `db` is the local file of a repo database.
+    /// The event files, when `db` is the local file of a repo database.
     pub(crate) repo: Option<Repo>,
     /// The file of `db`.
     path: PathBuf,
@@ -78,7 +78,7 @@ impl Store {
         let db =
             Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
         db.busy_timeout(PATIENCE)?;
-        // Before anything is changed: WAL mode would already convert the committed file.
+        // Before anything is changed: WAL mode would already convert the file.
         ensure!(
             repo.is_some() || !shared::is_marked(&db)?,
             "{} belongs to a repo database, so it can't be the per-user one",
@@ -107,7 +107,7 @@ impl Store {
                 tx.execute_batch(DERIVED)?;
                 if self.repo.is_some() {
                     tx.execute_batch(shared::LOCAL)?;
-                    shared::mark(&tx, shared::LOCAL_FILE)?;
+                    shared::mark(&tx)?;
                 }
                 tx.execute_batch(GUARD)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -520,7 +520,7 @@ fn check_target(db: &Connection, project: &str, event: &Event, in_repo: bool) ->
         .optional()?;
     let name = |row| {
         name(db, in_repo, row)
-            .context("the decision or note is gone, because git changed the committed file")
+            .context("the decision or note is gone, because git changed the event files")
     };
     let target = name(row)?;
     let Some((owner, kind, note_type, replaced_by)) = found else {

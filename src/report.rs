@@ -18,7 +18,7 @@ pub struct Recorded {
     pub id: String,
     /// Some text was marked private or looks like a secret, and was left out.
     pub hidden: bool,
-    /// A text in the committed file names the checkout or the home folder.
+    /// A text in an event file names the checkout or the home folder.
     pub local_path: bool,
     /// Decisions in force that a new one might replace.
     pub related: Vec<Related>,
@@ -54,9 +54,9 @@ impl Recorded {
     }
 }
 
-/// Follows an answer when a committed text names the checkout or the home folder.
+/// Follows an answer when a text in an event file names the checkout or the home folder.
 pub(crate) const LOCAL_PATH_WARNING: &str =
-    ". A text mentions a local folder path, which will be published with the committed file";
+    ". A text mentions a local folder path, which will be published with the event files";
 
 /// The version of the JSON that commands print. See docs/json.md.
 const SCHEMA_VERSION: u32 = 2;

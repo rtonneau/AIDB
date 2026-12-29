@@ -1,0 +1,95 @@
+## MODIFIED Requirements
+
+### Requirement: Repo database
+
+After init --repo the project SHALL keep its authored events in event files under .work/aidb/events/, which git tracks, one event per line of JSON, and local data in a git-ignored file. aidb MUST add to an event file only while that file is not in HEAD, and MUST refuse an event file with a line it cannot read and a format version newer than it knows. What aidb itself writes into the tracked files, such as file paths and the project, MUST NOT hold the checkout path, the home folder or the project key. Texts are kept as written, and recording MUST say when one mentions the checkout path or the home folder.
+
+#### Scenario: opt in
+
+- WHEN init --repo runs in a project with history in the per-user database
+- THEN its authored events are copied to the repo database and the originals stay
+
+#### Scenario: fresh clone
+
+- WHEN aidb is used in a clone that has only the committed files
+- THEN the authored events are all there and commits are read from git
+
+#### Scenario: commits stay local
+
+- WHEN only commits or session starts and ends are recorded
+- THEN no committed file changes
+
+#### Scenario: repo without opting in
+
+- WHEN a project has no repo database
+- THEN it uses the per-user database
+
+#### Scenario: nothing local published
+
+- WHEN history is recorded or copied into a repo database
+- THEN aidb's own fields hold no checkout path, home folder or project key, and a text that mentions a local path is kept and reported
+
+#### Scenario: uncommitted file
+
+- WHEN two events are recorded with no commit between them
+- THEN both are in the same event file
+
+#### Scenario: committed file
+
+- WHEN an event is recorded after the event file was committed
+- THEN it is in a new event file and the committed one is unchanged
+
+#### Scenario: unreadable line
+
+- WHEN an event file holds a line that is not an event, such as a conflict marker
+- THEN aidb names the file and line and records nothing
+
+### Requirement: Merging
+
+Branches that record events SHALL merge with git alone, with no merge driver or other setup in a clone, and aidb MUST then show every event of every file once, with a purged copy winning over one that still has the text.
+
+#### Scenario: both sides recorded
+
+- WHEN two branches each recorded and are merged, rebased or squash merged
+- THEN git reports no conflict and every event of both is there once
+
+#### Scenario: purged on one side
+
+- WHEN one side purged an event that the other did not change
+- THEN the merged event is purged
+
+#### Scenario: purged and corrected elsewhere
+
+- WHEN one side purged an event that the other side corrected
+- THEN on the next use the correction is purged too and the old text is not in the event files
+
+#### Scenario: same event in two files
+
+- WHEN two event files hold an event with one id
+- THEN it is shown once, the same version in every clone
+
+## ADDED Requirements
+
+### Requirement: Compaction
+
+aidb compact SHALL combine the event files into one with the same events, leaving the commit to the user. It MUST refuse on a branch other than the default one, or when event files have uncommitted changes.
+
+#### Scenario: compact
+
+- WHEN compact runs on the default branch with every event file committed
+- THEN one event file holds all events, the others are removed and aidb shows the same history
+
+#### Scenario: other branch
+
+- WHEN compact runs on another branch
+- THEN it is refused and no file changes
+
+#### Scenario: uncommitted events
+
+- WHEN compact runs while an event file is not committed
+- THEN it is refused and no file changes
+
+#### Scenario: merge after compaction
+
+- WHEN a branch that only recorded is merged after a compaction
+- THEN git reports no conflict and every event is there once

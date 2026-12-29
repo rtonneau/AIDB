@@ -58,20 +58,15 @@ enum Cmd {
     Sync,
     /// Recalculate the state from the event log.
     Rebuild,
+    /// Combine the event files of the repo database into one. It works on the default branch only,
+    /// and leaves the commit to you.
+    Compact,
     /// Remove the text of an event for good, for example a secret.
     Purge {
         id: Id,
         /// Confirm that the text can't be recovered.
         #[arg(long)]
         yes: bool,
-    },
-    /// Write the events of two versions of a repo database over the second file. Git runs this
-    /// itself.
-    Merge {
-        /// The version that both come from. Can be an empty file.
-        base: PathBuf,
-        ours: PathBuf,
-        theirs: PathBuf,
     },
     /// Show where the database is.
     Path,
@@ -80,8 +75,8 @@ enum Cmd {
         /// Take out everything that init added. The recorded history stays.
         #[arg(long)]
         undo: bool,
-        /// Also keep this project's memory in its git repository, in .work/aidb, and copy its
-        /// history there.
+        /// Also keep this project's memory in its git repository, in event files under
+        /// .work/aidb/events, and copy its history there.
         #[arg(long, conflicts_with = "undo")]
         repo: bool,
     },
@@ -231,10 +226,6 @@ fn main() -> Result<()> {
             ),
         "--json works with record, recall, sync and overview"
     );
-    // Needs no database but the ones it is given.
-    if let Cmd::Merge { base, ours, theirs } = &cli.command {
-        return shared::merge(base, ours, theirs);
-    }
     let path = match cli.db {
         Some(path) => path,
         None => default_path()?,
@@ -248,6 +239,10 @@ fn main() -> Result<()> {
         // Before anything is opened: the per-user database stays as it is.
         Cmd::Init { repo: true, .. } => return init::repo(&cli.dir, &path),
         Cmd::Mcp => return mcp::serve(path),
+        Cmd::Compact => {
+            println!("{}", shared::compact(&path, &cli.dir)?);
+            return Ok(());
+        }
         Cmd::Gps(Gps::Record) => {
             println!("{}", gps::record(&path, &cli.dir, &text("-".into())?)?);
             return Ok(());
@@ -347,7 +342,7 @@ fn main() -> Result<()> {
             }
             if shared::local_path(&cli.dir).is_some() {
                 println!(
-                    "Commit .work/aidb/aidb.db to share this. The git history still holds the \
+                    "Commit .work/aidb/events to share this. The git history still holds the \
                      text if it was committed before, here and in every clone"
                 );
             }
@@ -357,7 +352,7 @@ fn main() -> Result<()> {
             let (_, added) = project::sync(&mut store, &cli.dir)?;
             println!("Added {added} commits to the history");
         }
-        Cmd::Merge { .. } | Cmd::Path | Cmd::Mcp | Cmd::Gps(_) | Cmd::Hook { .. } => {
+        Cmd::Path | Cmd::Mcp | Cmd::Compact | Cmd::Gps(_) | Cmd::Hook { .. } => {
             unreachable!("handled above")
         }
     }

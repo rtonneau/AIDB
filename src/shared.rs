@@ -1,21 +1,24 @@
 //! The repo database: a project's memory that is committed with its code.
 //!
-//! `aidb.db` is tracked by git and holds what people and agents wrote. `local.db` holds the rest
-//! and a copy of those events, with the state worked out from both. It can be deleted: only the
-//! start and end times of sessions are then lost.
+//! The event files in `events/` are tracked by git and hold what people and agents wrote, one
+//! event per line of JSON. aidb adds to a file until git has it in a commit and then starts
+//! another, so branches only add files and git merges them by itself. `format` holds the version
+//! of the event files, and marks a repo database.
+//!
+//! `local.db` holds the rest and a copy of those events, with the state worked out from both. It
+//! can be deleted: only the start and end times of sessions are then lost.
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::hash::{DefaultHasher, Hash, Hasher as _};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, ensure};
-use rusqlite::{Connection, MAIN_DB, OpenFlags, OptionalExtension, Params, Transaction, params};
-use serde::Serialize;
+use anyhow::{Context as _, Result, bail, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::event::{Change, Context, Event};
@@ -25,28 +28,23 @@ use crate::secret;
 use crate::store::{self, GUARD, Store, UNGUARD};
 
 const FOLDER: &str = ".work/aidb";
-const VERSION: i64 = 1;
-const SCHEMA: &str = include_str!("shared.sql");
+const VERSION: u32 = 1;
 pub(crate) const LOCAL: &str = include_str!("local.sql");
-/// SQLite's application_id of the two files, so that neither is taken for a per-user database,
+/// SQLite's application_id of the local file, so that it is not taken for a per-user database,
 /// which has none.
-const COMMITTED_FILE: i64 = 0x6169_6463;
 pub(crate) const LOCAL_FILE: i64 = 0x6169_646c;
 /// How much of a commit's sha is its id. Longer than the random ids, so they never meet.
 const COMMIT_ID: usize = 12;
-/// How the name of a file starts that is about to replace the committed one. The number of the
+/// How the name of a file starts that is about to replace a committed one. The number of the
 /// process and `.new` follow. It is one of the files that git ignores with the local one.
 const UNSAVED: &str = "local.db-";
 /// Where a payload names another event.
 const LINKS: [&str; 3] = ["/replaces", "/target", "/change/by"];
-/// The setting of git that names the program which merges the committed file. `.gitattributes`
-/// refers to it, and every clone needs its own.
-const DRIVER: &str = "merge.aidb.driver";
-const DRIVER_COMMAND: &str = "aidb merge %O %A %B";
 
-/// The committed file that a store writes to.
+/// The checkout whose event files a store writes.
 pub(crate) struct Repo {
-    file: PathBuf,
+    /// The top folder of the checkout.
+    top: PathBuf,
     /// The key of the project.
     project: String,
     /// The folders of the checkout and of the user, as `plain` writes them.
@@ -59,13 +57,12 @@ pub fn open(db: &Path, dir: &Path) -> Result<Store> {
     let Some(local) = local_path(dir) else {
         return Store::open(db);
     };
-    let file = local.with_file_name("aidb.db");
-    // Before the local file is made.
-    Committed::read(&file)?;
-    let project = Project::find(dir)?;
     let top = project::top(dir);
+    // Before the local file is made.
+    check_format(&top)?;
+    let project = Project::find(dir)?;
     let full = std::fs::canonicalize(&top).unwrap_or_default();
-    let mut folders = vec![top, full, PathBuf::from(&project.path)];
+    let mut folders = vec![top.clone(), full, PathBuf::from(&project.path)];
     folders.extend(dirs::home_dir());
     let folders = folders
         .iter()
@@ -76,15 +73,12 @@ pub fn open(db: &Path, dir: &Path) -> Result<Store> {
         .filter(|folder| !folder.is_empty())
         .collect();
     let repo = Repo {
-        file: file.clone(),
+        top: top.clone(),
         project: project.key.clone(),
         folders,
     };
     let mut store = Store::open_with(&local, Some(repo))?;
-    if let Err(error) = set_driver(&mut store, dir) {
-        eprintln!("aidb: git can't merge the repo database yet: {error:#}");
-    }
-    refresh(&mut store, &file, &project.key)?;
+    refresh(&mut store, &top, &project.key)?;
     // Nobody asked for this one, so it doesn't wait long. The next use tries again.
     if !scrub(&store, Duration::from_secs(1))? {
         eprintln!(
@@ -105,178 +99,202 @@ pub fn open(db: &Path, dir: &Path) -> Result<Store> {
     Ok(store)
 }
 
-/// Tells git how to merge the committed file, unless it knows a way.
-fn set_driver(store: &mut Store, dir: &Path) -> Result<()> {
-    if project::git(dir, &["config", "--get", DRIVER]).is_some()
-        || project::git(dir, &["rev-parse", "--git-dir"]).is_none()
-    {
-        return Ok(());
-    }
-    // One session at a time, because git refuses a second writer.
-    let _lock = store::write(&mut store.db)?;
-    git_config(dir, &[DRIVER, DRIVER_COMMAND])
+pub(crate) fn mark(db: &Connection) -> rusqlite::Result<()> {
+    db.pragma_update(None, "application_id", LOCAL_FILE)
 }
 
-/// Takes out what `set_driver` did. Gives whether there was something.
-pub(crate) fn unset_driver(dir: &Path) -> Result<bool> {
-    // A value that somebody else wrote stays.
-    let there = project::git(dir, &["config", "--local", "--get", DRIVER])
-        .is_some_and(|value| value.trim() == DRIVER_COMMAND);
-    if there {
-        git_config(dir, &["--unset-all", DRIVER])?;
-    }
-    Ok(there)
-}
-
-/// Changes the settings of the repository.
-fn git_config(dir: &Path, args: &[&str]) -> Result<()> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["config", "--local"])
-        .args(args)
-        .output()
-        .context("could not run git")?;
-    ensure!(
-        out.status.success(),
-        "could not change {DRIVER} in the git configuration: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    Ok(())
-}
-
-pub(crate) fn mark(db: &Connection, file: i64) -> rusqlite::Result<()> {
-    db.pragma_update(None, "application_id", file)
-}
-
-fn marked(db: &Connection) -> rusqlite::Result<i64> {
-    db.pragma_query_value(None, "application_id", |r| r.get(0))
-}
-
-/// Whether this is one of the two files of a repo database.
+/// Whether this is the local file of a repo database.
 pub(crate) fn is_marked(db: &Connection) -> rusqlite::Result<bool> {
-    Ok([COMMITTED_FILE, LOCAL_FILE].contains(&marked(db)?))
+    let mark: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
+    Ok(mark == LOCAL_FILE)
+}
+
+/// Where the repo database of a checkout is.
+fn folder(top: &Path) -> PathBuf {
+    // Going through the components gives one kind of slash on Windows.
+    top.join(FOLDER).components().collect()
 }
 
 /// The local file of the project in `dir`, when the checkout has a repo database.
 pub fn local_path(dir: &Path) -> Option<PathBuf> {
-    let folder = project::top(dir).join(FOLDER);
-    // Going through the components gives one kind of slash on Windows.
-    let folder: PathBuf = folder.components().collect();
+    let folder = folder(&project::top(dir));
     folder
-        .join("aidb.db")
+        .join("format")
         .is_file()
         .then(|| folder.join("local.db"))
 }
 
 /// Makes an empty repo database in the checkout, or keeps the one that is there.
 pub fn create(dir: &Path) -> Result<()> {
-    let folder = project::top(dir).join(FOLDER);
-    std::fs::create_dir_all(&folder)
-        .with_context(|| format!("could not create {}", folder.display()))?;
-    let path = folder.join("aidb.db");
-    if path.exists() {
-        Committed::read(&path)?;
-        return Ok(());
+    let top = project::top(dir);
+    let format = folder(&top).join("format");
+    if format.exists() {
+        return check_format(&top);
     }
-    let (bytes, db) = (None, empty()?);
-    Committed { path, bytes, db }.save()
+    replace_file(&top, &format, None, format!("{VERSION}\n").as_bytes())
 }
 
-/// A committed file without events, in memory.
-fn empty() -> Result<Connection> {
-    let db = Connection::open_in_memory()?;
-    db.execute_batch(SCHEMA)?;
-    db.execute_batch(GUARD)?;
-    db.pragma_update(None, "user_version", VERSION)?;
-    mark(&db, COMMITTED_FILE)?;
-    Ok(db)
-}
-
-/// Writes the events of both versions of a committed file over `ours`. Nothing depends on which
-/// one is `ours`, so that all clones end up with the same file.
-pub fn merge(base: &Path, ours: &Path, theirs: &Path) -> Result<()> {
-    // Events are never deleted, so the version that both come from adds nothing. It is empty when
-    // each side made its own file.
-    let base_size = std::fs::metadata(base)
-        .with_context(|| format!("could not read {}", base.display()))?
-        .len();
-    if base_size > 0 {
-        Committed::read(base)?.check_pages()?;
+/// Writes the events of all event files once, in replay order, to a new file and removes the
+/// others. Stages that and commits nothing. Gives what to tell the user.
+pub fn compact(db: &Path, dir: &Path) -> Result<String> {
+    // Before anything is opened: `open` would use the per-user database.
+    ensure!(
+        local_path(dir).is_some(),
+        "this project has no repo database, so it has no event files to compact"
+    );
+    let mut store = open(db, dir)?;
+    let top = project::top(dir);
+    // The event files are only written while this is held.
+    let tx = store::write(&mut store.db)?;
+    check_default_branch(&top)?;
+    check_committed(&top)?;
+    let mut log = Log::read(&top)?;
+    // Purged events stay purged.
+    log.redact(None)?;
+    let order = log.replay();
+    let new: Vec<u8> = order
+        .iter()
+        .flat_map(|line| line.text.bytes().chain(*b"\n"))
+        .collect();
+    if log.saved.is_empty() || log.saved.values().eq([&new]) {
+        return Ok("Nothing to compact".to_owned());
     }
-    let mut ours = Committed::read(ours)?;
-    let theirs = Committed::read(theirs)?;
-    let mut events = BTreeMap::new();
-    for side in [&ours, &theirs] {
-        side.check_pages()?;
-        let mut rows = side.db.prepare(
-            "SELECT id, seq, purged, recorded_at, at, session, commit_sha, paths, kind, payload
-             FROM event",
-        )?;
-        let mut rows = rows.query([])?;
-        while let Some(row) = rows.next()? {
-            let (id, seq): (String, i64) = (row.get(0)?, row.get(1)?);
-            // The smallest of these is the version that stays.
-            let version = (
-                !row.get::<_, bool>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, String>(7)?,
-                row.get::<_, String>(8)?,
-                row.get::<_, String>(9)?,
-            );
-            match events.entry(id) {
-                Entry::Vacant(new) => {
-                    new.insert((seq, version));
-                }
-                Entry::Occupied(mut known) => {
-                    let known = known.get_mut();
-                    // With the lower number of the two, an event still comes after those that it
-                    // names, also when only one side has it.
-                    known.0 = known.0.min(seq);
-                    if version < known.1 {
-                        known.1 = version;
-                    }
-                }
+    let name = format!("{}.jsonl", random_id(&tx)?);
+    // Events that name each other in a circle, which only an edit by hand can make, can replay in
+    // another order from one file.
+    let one = Log::parse(&top, BTreeMap::from([(name.clone(), new.clone())]))?;
+    ensure!(
+        one.replay()
+            .iter()
+            .map(|line| &line.id)
+            .eq(order.iter().map(|line| &line.id)),
+        "one file would show another history, because some events name each other in a circle, so \
+         nothing was changed"
+    );
+    // An ignore rule that was added later would leave the new file out of the commit.
+    ensure!(
+        project::git(&top, &["check-ignore", &format!("{FOLDER}/events/{name}")]).is_none(),
+        "git ignores new files in {FOLDER}/events, so nothing was changed. git check-ignore -v \
+         {FOLDER}/events/{name} shows the rule"
+    );
+    let events = folder(&top).join("events");
+    // The new file comes first: a stop after it only leaves events twice.
+    replace_file(&top, &events.join(&name), None, &new)?;
+    for (old_name, old) in &log.saved {
+        let path = events.join(old_name);
+        patiently(|| {
+            // What another program changed since it was read stays.
+            if std::fs::read(&path)? != *old {
+                return Err(io::Error::other(
+                    "another program changed it in the meantime, so it is left as it is",
+                ));
             }
-        }
+            std::fs::remove_file(&path)
+        })
+        .with_context(|| {
+            format!(
+                "could not remove {}. {FOLDER}/events/{name} is already written. To undo, delete \
+                 it, copy aside what another program changed, and run git checkout -- \
+                 {FOLDER}/events",
+                path.display()
+            )
+        })?;
     }
-    // A new file, because the pages of the old ones can hold text that is purged.
-    let merged = empty()?;
-    for (id, (seq, version)) in events {
-        let (kept, recorded_at, at, session, commit, paths, kind, payload) = version;
-        merged.execute(
-            "INSERT INTO event (id, seq, at, recorded_at, session, commit_sha, paths, kind,
-                                payload, purged)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                id,
-                seq,
-                at,
-                recorded_at,
-                session,
-                commit,
-                paths,
-                kind,
-                payload,
-                !kept
-            ],
-        )?;
-    }
-    // One side can have corrected what the other one purged.
-    redact(&merged, None)?;
-    ours.db = merged;
-    ours.save()
+    // Otherwise `git commit -a` would take the removals without the new file.
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&top)
+        .args(["add", "-A", "--", &format!("{FOLDER}/events")])
+        .output()
+        .context("could not run git")?;
+    ensure!(
+        out.status.success(),
+        "the event files are compacted, but git add failed, so run git add -A {FOLDER}/events \
+         before you commit: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(format!(
+        "Wrote {} events to {FOLDER}/events/{name}, removed {} other files and staged this. Commit \
+         it to share it",
+        order.len(),
+        log.saved.len()
+    ))
 }
 
-/// Refuses a committed file in the checkout that can't be used.
-pub(crate) fn check(dir: &Path) -> Result<()> {
-    let file = project::top(dir).join(FOLDER).join("aidb.db");
-    if file.exists() {
-        Committed::read(&file)?;
+/// Refuses unless the default branch is checked out: the one that `origin/HEAD` names, otherwise
+/// `main`, otherwise `master`.
+fn check_default_branch(top: &Path) -> Result<()> {
+    const REMOTE: &str = "refs/remotes/origin/";
+    let named = project::git(top, &["symbolic-ref", "--quiet", &format!("{REMOTE}HEAD")])
+        .and_then(|head| head.strip_prefix(REMOTE).map(str::to_owned));
+    let default = named.unwrap_or_else(|| {
+        let main = ["rev-parse", "--verify", "--quiet", "refs/heads/main"];
+        let name = if project::git(top, &main).is_some() {
+            "main"
+        } else {
+            "master"
+        };
+        name.to_owned()
+    });
+    // Nothing when `HEAD` is detached.
+    let current = project::git(top, &["symbolic-ref", "--quiet", "HEAD"]);
+    ensure!(
+        current == Some(format!("refs/heads/{default}")),
+        "compact only works on the default branch, which here is {default}"
+    );
+    Ok(())
+}
+
+/// Refuses while git doesn't have every event file as it is, because compact removes them.
+fn check_committed(top: &Path) -> Result<()> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(top)
+        // An ignored file is in no commit either.
+        .args([
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ])
+        .args(["--", &format!("{FOLDER}/events")])
+        .output()
+        .context("could not run git")?;
+    ensure!(
+        out.status.success(),
+        "git status failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    ensure!(
+        out.stdout.is_empty(),
+        "commit the event files first. These are not committed:\n{}",
+        String::from_utf8_lossy(&out.stdout).trim_end()
+    );
+    Ok(())
+}
+
+/// Refuses event files that this version doesn't know.
+fn check_format(top: &Path) -> Result<()> {
+    let path = folder(top).join("format");
+    let bytes = patiently(|| std::fs::read(&path))
+        .with_context(|| format!("could not read {}", path.display()))?;
+    match String::from_utf8_lossy(&bytes).trim().parse() {
+        Ok(VERSION) => Ok(()),
+        Ok(newer @ VERSION..) => bail!(
+            "{} has version {newer}, which needs a newer aidb",
+            path.display()
+        ),
+        _ => bail!("{} holds no version of a repo database", path.display()),
     }
+}
+
+/// Refuses a repo database in the checkout that can't be used.
+pub(crate) fn check(dir: &Path) -> Result<()> {
+    let top = project::top(dir);
+    if folder(&top).join("format").exists() {
+        check_format(&top)?;
+    }
+    Log::parse(&top, read_files(&top)?)?;
     Ok(())
 }
 
@@ -357,7 +375,7 @@ pub(crate) fn history(db: &Path, dir: &Path) -> Result<Vec<Original>> {
     Ok(originals)
 }
 
-/// How many events of each sort were copied to a committed file.
+/// How many events of each sort were copied to an event file.
 #[derive(Default)]
 pub(crate) struct Copied {
     pub decisions: usize,
@@ -369,73 +387,66 @@ pub(crate) struct Copied {
     pub local_path: usize,
 }
 
-/// Adds to the committed file the events that it doesn't have yet, in their order.
+/// Adds the events that no event file has yet, in their order.
 pub(crate) fn add(store: &mut Store, originals: Vec<Original>) -> Result<Copied> {
     let repo = store
         .repo
         .as_ref()
         .context("this project has no repo database")?;
-    // The committed file is only written while this is held.
+    // The event files are only written while this is held.
     let tx = store::write(&mut store.db)?;
-    let mut file = Committed::read(&repo.file)?;
+    let mut log = Log::read(&repo.top)?;
+    let mut there: HashSet<String> = log.versions().into_keys().map(str::to_owned).collect();
     let mut ids = HashMap::new();
     let mut copied = Copied::default();
-    let mut added = false;
+    let mut lines = Vec::new();
     for original in originals {
         let id = derived_id(&original)?;
         ids.insert(original.row, id.clone());
-        if file
-            .db
-            .prepare("SELECT 1 FROM event WHERE id = ?1")?
-            .exists([&id])?
-        {
+        if !there.insert(id.clone()) {
             continue;
         }
         let mut event = original.event;
         // The rules for secrets can be newer than the event.
         event.hide_secrets();
-        // Purged in the per-user database: its copy must say so, or a merge
-        // could prefer an older copy that still has the text.
+        // Purged in the per-user database: its copy must say so, or an older
+        // copy on another branch that still has the text could win.
         let mut gone = event.clone();
         gone.redact();
-        let purged = gone == event;
-        let payload = relink(&serde_json::to_string(&event)?, |link| {
+        let row = original.row;
+        let failed = || format!("could not copy event #{row}");
+        let payload = relink(serde_json::to_value(&event)?, |link| {
             let target = link.as_i64().and_then(|row| ids.get(&row));
             Ok(target
                 .context("it names an event that is not copied")?
                 .as_str()
                 .into())
         })
-        .with_context(|| format!("could not copy event #{}", original.row))?;
-        let paths: Vec<String> = original
-            .paths
-            .iter()
-            .filter(|path| repo.publishes(path))
-            .map(|path| secret::hide(path))
-            .collect();
-        // A session id that names a folder of this machine gets a stand-in.
-        let session = original.session.map(|session| {
-            if repo.folders_in(&session).next().is_some() {
-                short_id(fingerprint(&session))
-            } else {
-                session
-            }
-        });
-        insert(
-            &file.db,
-            params![
-                id,
-                original.at,
-                original.recorded_at,
-                session,
-                original.commit,
-                serde_json::to_string(&paths)?,
-                event.kind(),
-                payload,
-                purged
-            ],
-        )?;
-        added = true;
+        .with_context(failed)?;
+        let line = Line {
+            id,
+            at: original.at,
+            recorded_at: original.recorded_at,
+            // A session id that names a folder of this machine gets a stand-in.
+            session: original.session.map(|session| {
+                if repo.names_folder(&session) {
+                    short_id(fingerprint(&session))
+                } else {
+                    session
+                }
+            }),
+            commit: original.commit,
+            paths: original
+                .paths
+                .iter()
+                .filter(|path| repo.publishes(path))
+                .map(|path| secret::hide(path))
+                .collect(),
+            event: payload,
+            purged: gone == event,
+            text: String::new(),
+        };
+        lines.push(line.written().with_context(failed)?);
         match event {
             Event::Decision { .. } => copied.decisions += 1,
             Event::Note { .. } => copied.notes += 1,
@@ -447,165 +458,459 @@ pub(crate) fn add(store: &mut Store, originals: Vec<Original>) -> Result<Copied>
             copied.local_path += 1;
         }
     }
-    if added {
+    if !lines.is_empty() {
+        log.push(&tx, lines)?;
         // A new correction can be about an event that is purged here.
-        redact(&file.db, None)?;
-        file.save()?;
-        copy(&tx, &file.db, &repo.project)?;
+        log.redact(None)?;
+        log.save(&tx, None)?;
+        copy(&tx, &log, &repo.project)?;
         tx.commit()?;
     }
     Ok(copied)
 }
 
-/// Puts an event at the end of the committed file. Gives its place. The values are the id, at,
-/// recorded_at, session, commit_sha, paths, kind, payload and purged.
-fn insert(committed: &Connection, values: impl Params) -> rusqlite::Result<i64> {
-    committed.query_row(
-        "INSERT INTO event (id, seq, at, recorded_at, session, commit_sha, paths, kind, payload,
-                            purged)
-         SELECT ?1, coalesce(max(seq), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM event
-         RETURNING seq",
-        values,
-        |r| r.get(0),
-    )
+/// One line of an event file. Everyone with the repository can read it, so it names no project
+/// and no folder.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Line {
+    id: String,
+    at: String,
+    recorded_at: String,
+    session: Option<String>,
+    commit: Option<String>,
+    paths: Vec<String>,
+    /// An `Event`, which names other events by their id here.
+    event: Value,
+    purged: bool,
+    /// The line as it is in the file. One that doesn't change is written again as it was.
+    #[serde(skip)]
+    text: String,
 }
 
-/// The committed file, in memory. SQLite never opens the file itself, because git can replace it
-/// at any time: a journal of the old file would then be applied to the new one.
-struct Committed {
-    path: PathBuf,
-    /// What the file held when it was read. Absent when there was none.
-    bytes: Option<Vec<u8>>,
-    db: Connection,
-}
-
-impl Committed {
-    fn read(path: &Path) -> Result<Self> {
-        let bytes = read_bytes(path)?;
-        let mut data = bytes.clone();
-        // Another program can have switched the file to WAL mode, which memory doesn't have.
-        if let Some(mode @ [2, 2]) = data.get_mut(18..20) {
-            mode.fill(1);
+impl Line {
+    fn parse(text: &str) -> Result<Self> {
+        // In two steps, because an error of the first would name a line, and that is always 1.
+        let line: Value = serde_json::from_str(text).ok().context("it is not JSON")?;
+        let mut line: Self = serde_json::from_value(line)?;
+        ensure!(is_short_id(&line.id), "\"{}\" is not an id", line.id);
+        for time in [&line.at, &line.recorded_at] {
+            // Times are sorted as text.
+            ensure!(
+                time.parse().is_ok_and(|parsed| store::utc(parsed) == *time),
+                "\"{time}\" is not a time in UTC with whole seconds"
+            );
         }
-        // SQLite answers "out of memory" to an empty image.
-        ensure!(
-            !data.is_empty(),
-            "{} is not a repo database",
-            path.display()
-        );
-        let mut db = Connection::open_in_memory()?;
-        db.deserialize_read_exact(MAIN_DB, data.as_slice(), data.len(), false)
-            .with_context(|| format!("could not read {}", path.display()))?;
-        let version: i64 = db
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .with_context(|| format!("could not read {}", path.display()))?;
-        ensure!(
-            marked(&db)? == COMMITTED_FILE,
-            "{} is not a repo database",
-            path.display()
-        );
-        ensure!(
-            version == VERSION,
-            "{} has version {version}, which needs a newer aidb",
-            path.display()
-        );
+        let event = relink(line.event.clone(), |link| {
+            link.as_str()
+                .context("it names another event by something other than an id")?;
+            Ok(0.into())
+        })?;
+        match serde_json::from_value(event)? {
+            Event::Decision { .. } | Event::Note { .. } | Event::Correction { .. } => {}
+            Event::SessionSummary { .. } | Event::Activity(_) => {
+                ensure!(line.session.is_some(), "it has no session id");
+            }
+            other => bail!("\"{}\" events are not kept in event files", other.kind()),
+        }
+        line.text = text.to_owned();
+        Ok(line)
+    }
+
+    /// The line with its text, after a check that it can be read again.
+    fn written(self) -> Result<Self> {
+        Self::parse(&serde_json::to_string(&self)?)
+    }
+
+    /// The line without what somebody wrote, and with its links.
+    fn redacted(&self) -> Result<Self> {
+        // The links are ids here, and row numbers in an `Event`.
+        let event = relink(self.event.clone(), |_| Ok(0.into()))?;
+        let mut event: Event = serde_json::from_value(event)?;
+        event.redact();
+        let mut event = serde_json::to_value(event)?;
+        for place in LINKS {
+            if let (Some(new), Some(old)) = (event.pointer_mut(place), self.event.pointer(place)) {
+                *new = old.clone();
+            }
+        }
+        let line = Self {
+            id: self.id.clone(),
+            at: self.at.clone(),
+            recorded_at: self.recorded_at.clone(),
+            session: self.session.clone(),
+            commit: self.commit.clone(),
+            paths: Vec::new(),
+            event,
+            purged: true,
+            text: String::new(),
+        };
+        line.written()
+    }
+
+    /// The ids of the events that it names.
+    fn links(&self) -> impl Iterator<Item = &str> {
+        LINKS
+            .iter()
+            .filter_map(|place| self.event.pointer(place)?.as_str())
+    }
+
+    /// Of the versions of one event, the one with the smallest rank counts.
+    fn rank(&self) -> (&str, &str) {
+        (&self.recorded_at, &self.text)
+    }
+
+    /// Where the event belongs among those that don't depend on each other.
+    fn place(&self) -> (&str, &str) {
+        (&self.recorded_at, &self.id)
+    }
+}
+
+/// What every event file holds, by the name of the file.
+fn read_files(top: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    let folder = folder(top).join("events");
+    let read = || format!("could not read {}", folder.display());
+    let entries = match std::fs::read_dir(&folder) {
+        // Git keeps no empty folder.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        entries => entries.with_context(read)?,
+    };
+    let mut files = BTreeMap::new();
+    for entry in entries {
+        let path = entry.with_context(read)?.path();
+        if path.extension().is_some_and(|kind| kind == "jsonl")
+            && let Some(name) = path.file_name()
+        {
+            let bytes = patiently(|| std::fs::read(&path))
+                .with_context(|| format!("could not read {}", path.display()))?;
+            files.insert(name.to_string_lossy().into_owned(), bytes);
+        }
+    }
+    Ok(files)
+}
+
+/// A hash of what is in files. A newer Rust may give another one, which only costs a refresh and
+/// a new event file.
+fn hash<T: Hash + ?Sized>(content: &T) -> i64 {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    hasher.finish().cast_signed()
+}
+
+/// The events of all event files, in memory.
+struct Log {
+    top: PathBuf,
+    files: BTreeMap<String, Vec<Line>>,
+    /// The files with lines that are not saved yet.
+    changed: BTreeSet<String>,
+    /// What is on disk.
+    saved: BTreeMap<String, Vec<u8>>,
+}
+
+impl Log {
+    fn read(top: &Path) -> Result<Self> {
+        check_format(top)?;
+        Self::parse(top, read_files(top)?)
+    }
+
+    fn parse(top: &Path, saved: BTreeMap<String, Vec<u8>>) -> Result<Self> {
+        let mut files = BTreeMap::new();
+        for (name, bytes) in &saved {
+            let mut lines = Vec::new();
+            for (index, line) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
+                let line = std::str::from_utf8(line)
+                    .context("it is not text")
+                    .and_then(|line| Line::parse(line.trim_end_matches(['\r', '\n'])))
+                    .with_context(|| {
+                        let file = folder(top).join("events").join(name);
+                        format!("{}, line {}, is not an event", file.display(), index + 1)
+                    })?;
+                lines.push(line);
+            }
+            files.insert(name.clone(), lines);
+        }
         Ok(Self {
-            path: path.to_owned(),
-            bytes: Some(bytes),
-            db,
+            top: top.to_owned(),
+            files,
+            changed: BTreeSet::new(),
+            saved,
         })
     }
 
-    /// Refuses a damaged file, which could otherwise pass for one with fewer events.
-    fn check_pages(&self) -> Result<()> {
-        let found: String = self
-            .db
-            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
-            .with_context(|| format!("could not read {}", self.path.display()))?;
-        ensure!(found == "ok", "{} is damaged: {found}", self.path.display());
+    /// The version of each event that counts, by id, which is the same one in every clone. None
+    /// has the text of a purged event any more: `redact` removes it from all of them first.
+    fn versions(&self) -> HashMap<&str, &Line> {
+        let mut versions: HashMap<&str, &Line> = HashMap::new();
+        for line in self.files.values().flatten() {
+            let known = versions.entry(&line.id).or_insert(line);
+            if line.rank() < known.rank() {
+                *known = line;
+            }
+        }
+        versions
+    }
+
+    /// Every event once, in the order in which they are replayed. An event comes after those that
+    /// it names and after the lines above it. Otherwise the time of recording decides, and then
+    /// the id. Nothing else does, such as the names of the files, so the order is the same in
+    /// every clone.
+    ///
+    /// Two files can have the same events in another order, and a file can name an event above its
+    /// line. Such events wait for each other in a circle. Among them, only the links count, and not
+    /// even those when events name each other in a circle. An event that belongs before or after
+    /// one of them still comes before or after them all.
+    fn replay(&self) -> Vec<&Line> {
+        let mut events: Vec<&Line> = self.versions().into_values().collect();
+        events.sort_unstable_by_key(|line| line.place());
+        let count = events.len();
+        // From here on, an event is its number in that order.
+        let numbers: HashMap<&str, usize> = events
+            .iter()
+            .enumerate()
+            .map(|(event, line)| (line.id.as_str(), event))
+            .collect();
+        let links: Vec<Vec<usize>> = events
+            .iter()
+            .map(|line| line.links().filter_map(|id| numbers.get(id).copied()))
+            .map(Iterator::collect)
+            .collect();
+        let mut before = links.clone();
+        for lines in self.files.values() {
+            let mut seen = HashSet::new();
+            let mut above = None;
+            for line in lines {
+                let event = numbers[line.id.as_str()];
+                if seen.insert(event) {
+                    before[event].extend(above);
+                    above = Some(event);
+                }
+            }
+        }
+        let circles = find_circles(&before);
+        let link_circles = find_circles(&links);
+
+        // Most circles are one event. Each has a start and an end, and it starts when all that it
+        // comes after have ended. The numbers of these are smaller than those of the events, and
+        // the smallest one that waits for nothing is next, so an event never comes too late.
+        let (ends, first_event) = (count, 2 * count);
+        let mut after = vec![Vec::new(); 3 * count];
+        let mut waits = vec![0; 3 * count];
+        let mut put_before = |first: usize, then: usize| {
+            after[first].push(then);
+            waits[then] += 1;
+        };
+        for event in 0..count {
+            let circle = circles[event];
+            put_before(circle, first_event + event);
+            put_before(first_event + event, ends + circle);
+            for &first in &before[event] {
+                if circles[first] != circle {
+                    put_before(ends + circles[first], circle);
+                }
+            }
+            for &first in &links[event] {
+                if link_circles[first] != link_circles[event] {
+                    put_before(first_event + first, first_event + event);
+                }
+            }
+        }
+        let mut ready: BTreeSet<usize> =
+            (0..waits.len()).filter(|next| waits[*next] == 0).collect();
+        let mut order = Vec::new();
+        while let Some(next) = ready.pop_first() {
+            order.extend(next.checked_sub(first_event).map(|event| events[event]));
+            for &then in &after[next] {
+                waits[then] -= 1;
+                if waits[then] == 0 {
+                    ready.insert(then);
+                }
+            }
+        }
+        order
+    }
+
+    /// Puts lines at the end of the event file that this checkout made last, or of a new one.
+    /// Two branches never add to the same file this way.
+    fn push(&mut self, tx: &Connection, lines: Vec<Line>) -> Result<()> {
+        let (made, written): (Option<String>, Option<i64>) =
+            tx.query_row("SELECT file, written FROM progress", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        let name = match made {
+            Some(name)
+                if self.saved.get(&name).map(hash) == written && !self.is_committed(&name) =>
+            {
+                name
+            }
+            _ => {
+                let name = format!("{}.jsonl", random_id(tx)?);
+                tx.execute(
+                    "UPDATE progress SET file = ?1, written = ?2",
+                    params![name, hash::<[u8]>(&[])],
+                )?;
+                name
+            }
+        };
+        self.files.entry(name.clone()).or_default().extend(lines);
+        self.changed.insert(name);
         Ok(())
     }
 
-    /// Puts what is in memory in the place of the file, in one step. Nothing is left halfway when
-    /// this stops. Only one session at a time does this, because it holds the lock of the local
-    /// file. A merge doesn't: git gives it a copy, and a change in between is refused below.
-    fn save(&mut self) -> Result<()> {
-        let (path, old) = (&self.path, &self.bytes);
-        // Next to it, because a file can't be renamed to another disk.
-        let new = path.with_file_name(format!("{UNSAVED}{}.new", std::process::id()));
-        let mut write = || -> Result<Vec<u8>> {
-            let data = self.db.serialize(MAIN_DB)?.to_vec();
-            let mut file = File::create(&new)?;
-            file.write_all(&data)?;
-            if cfg!(unix)
-                && let Ok(there) = path.metadata()
-            {
-                file.set_permissions(there.permissions())?;
-            }
-            file.sync_all()?;
-            drop(file);
-            patiently(|| {
-                // shortcut: git can still change it between this look and the next line, and that
-                // change is then overwritten. No system call compares and renames at once.
-                let same = match old {
-                    Some(old) => read_bytes(path).is_ok_and(|now| now == *old),
-                    None => !path.exists(),
-                };
-                if !same {
-                    return Err(io::Error::other(
-                        "another program changed it in the meantime. Nothing was saved, so try \
-                         again",
-                    ));
-                }
-                std::fs::rename(&new, path)
-            })?;
-            Ok(data)
+    /// Whether git has the file in a commit, or can't tell.
+    fn is_committed(&self, name: &str) -> bool {
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(&self.top)
+                .args(args)
+                .output()
         };
-        match write() {
-            Ok(data) => self.bytes = Some(data),
-            Err(error) => {
-                let _ = std::fs::remove_file(&new);
-                return Err(error.context(format!("could not write {}", path.display())));
+        let path = format!("{FOLDER}/events/{name}");
+        let in_head = git(&["rev-parse", "--verify", "--quiet", &format!("HEAD:{path}")]);
+        if !in_head.is_ok_and(|out| out.status.code() == Some(1)) {
+            return true;
+        }
+        // A squash merge that is not committed yet brings the file back from another branch. No
+        // commit from before its first event can have it, so git doesn't look at older ones.
+        let Some(first) = self.files.get(name).and_then(|lines| lines.first()) else {
+            return true;
+        };
+        let since = format!("--since={}", first.recorded_at);
+        let elsewhere = git(&["rev-list", "--all", "-1", &since, "--", &path]);
+        !elsewhere.is_ok_and(|out| out.status.success() && out.stdout.is_empty())
+    }
+
+    /// Removes the text of `target`, that of every copy of a purged event and that of their
+    /// corrections. Gives how many events lose their text, `target` included.
+    fn redact(&mut self, target: Option<&str>) -> Result<usize> {
+        let mut gone: HashSet<String> = target.map(str::to_owned).into_iter().collect();
+        let mut events = gone.clone();
+        let purged = self.files.values().flatten().filter(|line| line.purged);
+        gone.extend(purged.map(|line| line.id.clone()));
+        for (name, lines) in &mut self.files {
+            for line in lines.iter_mut().filter(|line| !line.purged) {
+                let about = line.event.pointer("/target").and_then(Value::as_str);
+                if gone.contains(&line.id) || about.is_some_and(|id| gone.contains(id)) {
+                    *line = line
+                        .redacted()
+                        .with_context(|| format!("could not purge event #{}", line.id))?;
+                    events.insert(line.id.clone());
+                    self.changed.insert(name.clone());
+                }
             }
         }
-        // On Unix, the new name is only safe from a power cut once the folder is saved, which not
-        // every disk can do.
-        if cfg!(unix)
-            && let Some(folder) = path.parent()
-        {
-            let _ = File::open(folder).and_then(|folder| folder.sync_all());
+        Ok(events.len())
+    }
+
+    /// Writes the files that changed, first those with the event `purged`: once one of them says
+    /// that it is, the next use finishes what this one doesn't get to.
+    fn save(&mut self, tx: &Connection, purged: Option<&str>) -> Result<()> {
+        let mut names: Vec<_> = std::mem::take(&mut self.changed).into_iter().collect();
+        names.sort_by_key(|name| {
+            let mut lines = self.files[name].iter();
+            !lines.any(|line| Some(line.id.as_str()) == purged)
+        });
+        for name in names {
+            let mut new = Vec::new();
+            for line in &self.files[&name] {
+                new.extend_from_slice(line.text.as_bytes());
+                new.push(b'\n');
+            }
+            let path = folder(&self.top).join("events").join(&name);
+            let old = self.saved.get(&name);
+            replace_file(&self.top, &path, old.map(Vec::as_slice), &new)?;
+            // The file that this checkout adds to stays so when nobody else changed it.
+            tx.execute(
+                "UPDATE progress SET written = ?3 WHERE file = ?1 AND written = ?2",
+                params![name, hash(old.map_or(&[][..], Vec::as_slice)), hash(&new)],
+            )?;
+            self.saved.insert(name, new);
         }
         Ok(())
     }
 }
 
-/// The bytes of the committed file. Refuses when a program stopped while it changed the file, or
-/// is changing it now.
-fn read_bytes(path: &Path) -> Result<Vec<u8>> {
-    let bytes = patiently(|| std::fs::read(path))
-        .with_context(|| format!("could not read {}", path.display()))?;
-    for kind in ["journal", "wal"] {
-        // Git merges copies with other names.
-        let mut journal = path.as_os_str().to_owned();
-        journal.push(format!("-{kind}"));
-        let journal = PathBuf::from(journal);
-        // SQLite empties a journal, or writes zeros at its start, when it is done with it.
-        let in_use = match std::fs::read(&journal) {
-            Ok(old) => old.first().is_some_and(|b| *b != 0),
-            Err(e) => e.kind() != io::ErrorKind::NotFound,
-        };
-        ensure!(
-            !in_use,
-            "{journal} belongs to a program that is changing {file}, or that stopped halfway. If \
-             none is running and git has changed the file since, delete the journal. If git has \
-             not, open the file once with that program, such as sqlite3, which repairs it. If you \
-             don't know, delete the journal and take the file from git, which loses the events \
-             that are not in a commit",
-            journal = journal.display(),
-            file = path.display()
-        );
+/// Gives events the same number when each comes after the other, directly or through more events.
+/// `before` has the events that each one comes after.
+fn find_circles(before: &[Vec<usize>]) -> Vec<usize> {
+    // Kosaraju's algorithm, without recursion because thousands of events can be in a row.
+    let mut after = vec![Vec::new(); before.len()];
+    let mut seen = vec![false; before.len()];
+    let mut left = Vec::new();
+    for start in 0..before.len() {
+        for &first in &before[start] {
+            after[first].push(start);
+        }
+        let mut path = vec![(start, false)];
+        while let Some((event, leaving)) = path.pop() {
+            if leaving {
+                left.push(event);
+            } else if !std::mem::replace(&mut seen[event], true) {
+                path.push((event, true));
+                path.extend(before[event].iter().map(|first| (*first, false)));
+            }
+        }
     }
-    Ok(bytes)
+    let mut circles = vec![None; before.len()];
+    for start in left.into_iter().rev() {
+        let mut path = vec![start];
+        while let Some(event) = path.pop() {
+            if circles[event].is_none() {
+                circles[event] = Some(start);
+                path.extend(&after[event]);
+            }
+        }
+    }
+    circles.into_iter().flatten().collect()
+}
+
+/// Puts `new` in the place of a file of the repo database, in one step. Nothing is left halfway
+/// when this stops. Refuses when the file doesn't hold `old` any more. Only one session at a time
+/// does this, because it holds the lock of the local file.
+fn replace_file(top: &Path, path: &Path, old: Option<&[u8]>, new: &[u8]) -> Result<()> {
+    // Close to it, because a file can't be renamed to another disk.
+    let unsaved = folder(top).join(format!("{UNSAVED}{}.new", std::process::id()));
+    let write = || -> Result<()> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let mut file = File::create(&unsaved)?;
+        file.write_all(new)?;
+        if cfg!(unix)
+            && let Ok(there) = path.metadata()
+        {
+            file.set_permissions(there.permissions())?;
+        }
+        file.sync_all()?;
+        drop(file);
+        patiently(|| {
+            // shortcut: git can still change it between this look and the next line, and that
+            // change is then overwritten. No system call compares and renames at once.
+            let same = match old {
+                Some(old) => patiently(|| std::fs::read(path)).is_ok_and(|now| now == old),
+                None => !path.exists(),
+            };
+            if !same {
+                return Err(io::Error::other(
+                    "another program changed it in the meantime, so it is left as it is. Try again",
+                ));
+            }
+            std::fs::rename(&unsaved, path)
+        })?;
+        Ok(())
+    };
+    if let Err(error) = write() {
+        let _ = std::fs::remove_file(&unsaved);
+        return Err(error.context(format!("could not write {}", path.display())));
+    }
+    // On Unix, the new name is only safe from a power cut once the folder is saved, which not
+    // every disk can do.
+    if cfg!(unix)
+        && let Some(folder) = path.parent()
+    {
+        let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    }
+    Ok(())
 }
 
 /// Windows refuses to read or replace a file while some programs have it open, such as git or a
@@ -630,9 +935,8 @@ fn patiently<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 
 /// Removes files that a session wrote and didn't get to rename. They can hold text that is purged
 /// by now.
-fn remove_unsaved(file: &Path) -> Result<()> {
-    let folder = file.parent().context("the file is in no folder")?;
-    for other in std::fs::read_dir(folder)? {
+fn remove_unsaved(top: &Path) -> Result<()> {
+    for other in std::fs::read_dir(folder(top))? {
         let other = other?;
         let name = other.file_name();
         let name = name.to_string_lossy();
@@ -644,148 +948,81 @@ fn remove_unsaved(file: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Brings the local file up to date with the committed one: after git changed it, when the last
+/// Brings the local file up to date with the event files: after git changed them, when the last
 /// use stopped between writing the two, and when the project got another key.
-fn refresh(store: &mut Store, file: &Path, project: &str) -> Result<()> {
-    // Another session writes the committed file only while it holds this lock.
+fn refresh(store: &mut Store, top: &Path, project: &str) -> Result<()> {
+    // Another session writes the event files only while it holds this lock.
     let tx = store::write(&mut store.db)?;
-    remove_unsaved(file)?;
-    let mut committed = Committed::read(file)?;
+    remove_unsaved(top)?;
+    let files = read_files(top)?;
     let moved = tx
         .prepare("SELECT 1 FROM event WHERE project <> ?1")?
         .exists([project])?;
-    if known(&tx)? != Some(content(&committed.db)?) || moved {
+    if known(&tx)? != Some(hash(&files)) || moved {
+        let mut log = Log::parse(top, files)?;
         // Git can bring a correction of something that was purged here, or the other way round.
-        if redact(&committed.db, None)? > 0 {
-            committed.save()?;
-        }
-        copy(&tx, &committed.db, project)?;
+        log.redact(None)?;
+        log.save(&tx, None)?;
+        copy(&tx, &log, project)?;
         tx.commit()?;
     }
     Ok(())
 }
 
-/// A hash of all that the committed file says. A newer Rust may give another one, which only
-/// costs a refresh.
-fn content(committed: &Connection) -> Result<i64> {
-    let mut hasher = DefaultHasher::new();
-    let mut events = committed.prepare(
-        "SELECT json_array(id, seq, at, recorded_at, session, commit_sha, paths, kind, payload,
-                           purged)
-         FROM event ORDER BY seq, id",
-    )?;
-    let mut events = events.query([])?;
-    while let Some(row) = events.next()? {
-        row.get_ref(0)?.as_str()?.hash(&mut hasher);
-    }
-    Ok(hasher.finish().cast_signed())
-}
-
-/// The content of the committed file that the local one was made from.
+/// The content of the event files that the local file was made from.
 fn known(local: &Connection) -> rusqlite::Result<Option<i64>> {
     local.query_row("SELECT content FROM progress", [], |r| r.get(0))
 }
 
-/// Puts the committed events in the local file, in place of those that it has.
-fn copy(tx: &Transaction, committed: &Connection, project: &str) -> Result<()> {
+/// Puts the events of the event files in the local file, in place of those that it has.
+fn copy(tx: &Transaction, log: &Log, project: &str) -> Result<()> {
     // An event keeps its row number, because another session can be about to use it.
     let rows: HashMap<String, i64> = tx
-        .prepare("SELECT id, event FROM stable_id WHERE seq IS NOT NULL")?
+        .prepare("SELECT id, event FROM stable_id WHERE authored = 1")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     tx.execute_batch(UNGUARD)?;
     tx.execute_batch(
-        "DELETE FROM event WHERE id IN (SELECT event FROM stable_id WHERE seq IS NOT NULL);
-         DELETE FROM stable_id WHERE seq IS NOT NULL;",
+        "DELETE FROM event WHERE id IN (SELECT event FROM stable_id WHERE authored = 1);
+         DELETE FROM stable_id WHERE authored = 1;",
     )?;
     tx.execute("UPDATE event SET project = ?1", [project])?;
     // Their turn comes after the local events, so a rebuild replays them in this order.
-    let mut events = committed.prepare(
-        "SELECT id, seq, at, recorded_at, session, commit_sha, paths, kind, payload
-         FROM event ORDER BY seq, id",
-    )?;
-    let mut events = events.query([])?;
-    while let Some(row) = events.next()? {
-        let id: String = row.get(0)?;
-        // An event that is not in the file becomes number 0, which changes nothing.
-        let payload = relink(&row.get::<_, String>(8)?, |link| {
+    let events = log.replay();
+    for line in &events {
+        let read = || format!("could not read event #{}", line.id);
+        // An event that is in no file, or comes later, becomes number 0, which changes nothing.
+        let payload = relink(line.event.clone(), |link| {
             let target = find(tx, link.as_str().unwrap_or_default())?;
             Ok(target.unwrap_or(0).into())
         })
-        .with_context(|| format!("could not read event #{id}"))?;
+        .with_context(read)?;
         tx.prepare_cached(
             "INSERT INTO event (id, project, at, recorded_at, session, commit_sha, paths, kind,
                                 payload)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?
         .execute(params![
-            rows.get(&id),
+            rows.get(&line.id),
             project,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, Option<String>>(4)?,
-            row.get::<_, Option<String>>(5)?,
-            row.get::<_, String>(6)?,
-            row.get::<_, String>(7)?,
-            payload,
+            line.at,
+            line.recorded_at,
+            line.session,
+            line.commit,
+            serde_json::to_string(&line.paths)?,
+            line.event["kind"].as_str(),
+            payload.to_string(),
         ])
-        .with_context(|| format!("could not read event #{id}"))?;
-        remember(tx, tx.last_insert_rowid(), &id, Some(row.get(1)?))?;
+        .with_context(read)?;
+        remember(tx, tx.last_insert_rowid(), &line.id, true)?;
     }
     tx.execute_batch(GUARD)?;
     store::rebuild(tx, true)?;
-    let purged = committed
-        .prepare("SELECT 1 FROM event WHERE purged = 1")?
-        .exists([])?;
     tx.execute(
         "UPDATE progress SET content = ?1, to_scrub = iif(?2, ?1, to_scrub)",
-        params![content(committed)?, purged],
+        params![hash(&log.saved), events.iter().any(|line| line.purged)],
     )?;
     Ok(())
-}
-
-/// Removes the text of `target` from the committed events, and that of every correction of a
-/// purged event. Returns how many events changed.
-fn redact(committed: &Connection, target: Option<&str>) -> Result<usize> {
-    let events: Vec<(String, String)> = committed
-        .prepare(
-            "SELECT id, payload FROM event WHERE id = ?1
-             OR (kind = 'correction' AND purged = 0 AND json_extract(payload, '$.target') IN
-                 (SELECT id FROM event WHERE purged = 1 OR id = ?1))",
-        )?
-        .query_map([target], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    if events.is_empty() {
-        return Ok(0);
-    }
-    committed.execute_batch(UNGUARD)?;
-    for (id, payload) in &events {
-        let payload =
-            without_text(payload).with_context(|| format!("could not read event #{id}"))?;
-        committed.execute(
-            "UPDATE event SET payload = ?2, paths = '[]', purged = 1 WHERE id = ?1",
-            [id, &payload],
-        )?;
-    }
-    committed.execute_batch(GUARD)?;
-    // Parts of pages that are not in use can still hold the old text.
-    committed.execute_batch("VACUUM")?;
-    Ok(events.len())
-}
-
-/// The payload of a committed event with its text removed and its links kept.
-fn without_text(payload: &str) -> Result<String> {
-    // The links are ids there, and row numbers in an `Event`.
-    let mut event: Event = serde_json::from_str(&relink(payload, |_| Ok(0.into()))?)?;
-    event.redact();
-    let old: Value = serde_json::from_str(payload)?;
-    let mut new = serde_json::to_value(event)?;
-    for place in LINKS {
-        if let (Some(new), Some(old)) = (new.pointer_mut(place), old.pointer(place)) {
-            *new = old.clone();
-        }
-    }
-    Ok(new.to_string())
 }
 
 /// Removes what is left on disk of purged text in the local file. Gives false when another
@@ -811,8 +1048,8 @@ pub(crate) fn scrub(store: &Store, patience: Duration) -> Result<bool> {
 }
 
 impl Repo {
-    /// Adds an event to the local file, and to the committed one when somebody wrote it. There its
-    /// id is `derived`, or a random one.
+    /// Adds an event to the local file, and to an event file when somebody wrote it. There its id
+    /// is `derived`, or a random one.
     pub(crate) fn append(
         &self,
         tx: &Transaction,
@@ -842,7 +1079,7 @@ impl Repo {
                     }
                     _ => random_id(tx)?,
                 };
-                remember(tx, row, &id, None)?;
+                remember(tx, row, &id, false)?;
                 Ok(row)
             }
             Event::Decision { .. }
@@ -861,7 +1098,7 @@ impl Repo {
         }
     }
 
-    /// Copies an event of the local file to the committed one, which is saved first: what is only
+    /// Copies an event of the local file to an event file, which is saved first: what is only
     /// there is found by the next `refresh`.
     fn publish(
         &self,
@@ -870,39 +1107,13 @@ impl Repo {
         event: &Event,
         derived: Option<&str>,
     ) -> Result<()> {
-        let id = match derived {
-            Some(id) => id.to_owned(),
-            None => random_id(tx)?,
-        };
-        let payload: String =
-            tx.query_row("SELECT payload FROM event WHERE id = ?1", [row], |r| {
-                r.get(0)
-            })?;
-        let payload = relink(&payload, |link| {
-            Ok(name(tx, link.as_i64().context("the link is not a number")?)?.into())
-        })?;
-        let (at, recorded_at, session, commit, paths, kind) = tx.query_row(
-            "SELECT at, recorded_at, session, commit_sha, paths, kind FROM event WHERE id = ?1",
-            [row],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            },
-        )?;
-        let mut file = Committed::read(&self.file)?;
-        let committed = &file.db;
+        let mut log = Log::read(&self.top)?;
         // The local file would otherwise pass for a copy of what git put there, and the event
         // can name one that is gone.
         ensure!(
-            known(tx)? == Some(content(committed)?),
-            "{} was changed by another program in the meantime, so nothing was recorded. Try again",
-            self.file.display()
+            known(tx)? == Some(hash(&log.saved)),
+            "the event files were changed by another program in the meantime, so nothing was \
+             recorded. Try again"
         );
         let mut purged = false;
         if let Event::Correction {
@@ -912,10 +1123,10 @@ impl Repo {
         } = event
         {
             let target = name(tx, *target)?;
-            purged =
-                committed.query_row("SELECT purged FROM event WHERE id = ?1", [&target], |r| {
-                    r.get(0)
-                })?;
+            purged = log
+                .versions()
+                .get(target.as_str())
+                .is_some_and(|t| t.purged);
             // Text about it would be removed again by the next refresh.
             ensure!(
                 !purged || (!matches!(change, Change::Amend { .. }) && reason.trim().is_empty()),
@@ -923,32 +1134,56 @@ impl Repo {
                  must have an empty reason"
             );
         }
-        let seq = insert(
-            committed,
-            params![
-                id,
-                at,
-                recorded_at,
-                session,
-                commit,
-                paths,
-                kind,
-                payload,
-                purged
-            ],
+        let id = match derived {
+            Some(id) => id.to_owned(),
+            None => random_id(tx)?,
+        };
+        let (at, recorded_at, session, commit, paths, payload) = tx.query_row(
+            "SELECT at, recorded_at, session, commit_sha, paths, payload FROM event WHERE id = ?1",
+            [row],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
         )?;
-        let now = content(committed)?;
-        file.save()?;
-        tx.execute("UPDATE progress SET content = ?1", [now])?;
-        remember(tx, row, &id, Some(seq))
+        let line = Line {
+            id: id.clone(),
+            at,
+            recorded_at,
+            session,
+            commit,
+            paths: serde_json::from_str(&paths)?,
+            event: relink(serde_json::from_str(&payload)?, |link| {
+                Ok(name(tx, link.as_i64().context("the link is not a number")?)?.into())
+            })?,
+            purged,
+            text: String::new(),
+        };
+        log.push(tx, vec![line.written()?])?;
+        log.save(tx, None)?;
+        remember(tx, row, &id, true)?;
+        // An event of another file can come after it: one of the same second, or of a clone whose
+        // clock is ahead.
+        if log.replay().last().is_some_and(|last| last.id == id) {
+            tx.execute("UPDATE progress SET content = ?1", [hash(&log.saved)])?;
+            Ok(())
+        } else {
+            copy(tx, &log, &self.project)
+        }
     }
 
-    /// Removes the text of an event and of its corrections from both files. The local one needs
-    /// a `scrub` after this.
+    /// Removes the text of an event and of its corrections from every file that has it. The local
+    /// one needs a `scrub` after this.
     pub(crate) fn purge(&self, tx: &Transaction, row: i64) -> Result<usize> {
-        let (id, kind, seq): (String, String, Option<i64>) = tx
+        let (id, kind, authored): (String, String, bool) = tx
             .query_row(
-                "SELECT s.id, e.kind, s.seq FROM stable_id s JOIN event e ON e.id = s.event
+                "SELECT s.id, e.kind, s.authored FROM stable_id s JOIN event e ON e.id = s.event
                  WHERE s.event = ?1",
                 [row],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -960,20 +1195,15 @@ impl Repo {
             "#{id} is a commit. Its text is in git, where aidb would read it again, so only \
              rewriting the git history removes it"
         );
-        ensure!(seq.is_some(), "#{id} has no text to purge");
-        let mut committed = Committed::read(&self.file)?;
-        let there = committed
-            .db
-            .prepare("SELECT 1 FROM event WHERE id = ?1")?
-            .exists([&id])?;
+        ensure!(authored, "#{id} has no text to purge");
+        let mut log = Log::read(&self.top)?;
         ensure!(
-            there,
-            "there is no event #{id} in {} any more",
-            self.file.display()
+            log.versions().contains_key(id.as_str()),
+            "there is no event #{id} in the event files any more"
         );
-        let count = redact(&committed.db, Some(&id))?;
-        committed.save()?;
-        copy(tx, &committed.db, &self.project)?;
+        let count = log.redact(Some(&id))?;
+        log.save(tx, Some(&id))?;
+        copy(tx, &log, &self.project)?;
         Ok(count)
     }
 
@@ -1010,15 +1240,14 @@ fn plain(text: &str) -> String {
         .to_owned()
 }
 
-/// Changes how the payload of an event names other events.
-fn relink(payload: &str, link: impl Fn(&Value) -> Result<Value>) -> Result<String> {
-    let mut payload: Value = serde_json::from_str(payload)?;
+/// Changes how a payload names other events.
+fn relink(mut payload: Value, link: impl Fn(&Value) -> Result<Value>) -> Result<Value> {
     for place in LINKS {
         if let Some(old) = payload.pointer_mut(place).filter(|old| !old.is_null()) {
             *old = link(old)?;
         }
     }
-    Ok(payload.to_string())
+    Ok(payload)
 }
 
 fn random_id(db: &Connection) -> Result<String> {
@@ -1066,12 +1295,22 @@ fn short_id(mut number: u64) -> String {
     id
 }
 
-fn remember(db: &Connection, row: i64, id: &str, seq: Option<i64>) -> Result<()> {
+/// Whether `short_id` can have made this.
+fn is_short_id(id: &str) -> bool {
+    id.len() == 8
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// `authored` says whether an event file has the event.
+fn remember(db: &Connection, row: i64, id: &str, authored: bool) -> Result<()> {
     db.prepare_cached(
-        "INSERT INTO stable_id (event, id, seq, turn)
+        "INSERT INTO stable_id (event, id, authored, turn)
          SELECT ?1, ?2, ?3, coalesce(max(turn), 0) + 1 FROM stable_id",
     )?
-    .execute(params![row, id, seq])?;
+    .execute(params![row, id, authored])?;
     Ok(())
 }
 
