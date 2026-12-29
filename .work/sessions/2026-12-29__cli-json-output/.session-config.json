@@ -85,6 +85,30 @@
         "ticket": "01-json-record-sync",
         "commit": "bc4a927"
       }
+    },
+    {
+      "at": "2026-12-29T08:27:55.425Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-json-recall.md",
+        "03-implement/02-json-recall/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-json-recall"
+      }
+    },
+    {
+      "at": "2026-12-29T08:29:19.017Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-json-recall/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-json-recall",
+        "commit": "08e6692"
+      }
     }
   ],
   "start_commit": "c1fa01e55ae61bf505331ab6654cf51905241904",
