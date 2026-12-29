@@ -310,10 +310,46 @@
         "ticket": "06-gps-record",
         "commit": "5ae012d"
       }
+    },
+    {
+      "at": "2026-12-29T12:25:23.669Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/07-gps-import.md",
+        "03-implement/07-gps-import/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-gps-import"
+      }
+    },
+    {
+      "at": "2026-12-29T12:41:25.229Z",
+      "event": "ticket_blocked",
+      "phase": "ship",
+      "files": [
+        "03-implement/07-gps-import/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-gps-import",
+        "reason": "Re-review after the one correction pass finds 1 P2: mixed backfilled history imports without its design; needs a user decision"
+      }
+    },
+    {
+      "at": "2026-12-29T12:49:13.513Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/07-gps-import/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-gps-import",
+        "commit": "826bcaa"
+      }
     }
   ],
   "start_commit": "fb6a3ed0708f780c15db2b7da0ae4bc4a92310fd",
-  "current_phase": "ship",
+  "current_phase": "finish-pending",
   "git": {
     "branch": "feat/gps-spec-events",
     "base_branch": "main",
