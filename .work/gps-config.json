@@ -13,6 +13,9 @@
     "versionFiles": [
       "Cargo.toml"
     ],
-    "versionFilesSource": "detected"
+    "versionFilesSource": "detected",
+    "postBump": [
+      "cargo update --workspace"
+    ]
   }
 }
