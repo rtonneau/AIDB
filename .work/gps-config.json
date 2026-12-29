@@ -16,6 +16,9 @@
     "versionFilesSource": "detected",
     "postBump": [
       "cargo update --workspace"
+    ],
+    "postBumpApproved": [
+      "cargo update --workspace"
     ]
   }
 }
