@@ -354,6 +354,44 @@ fn problem(title: &str) -> Value {
     json!({ "kind": "note", "note_type": "problem", "title": title, "body": "", "topic": null })
 }
 
+// scenario: gps-activity/steps stored before
+#[test]
+fn a_step_in_the_event_files_of_version_0_4_is_linked_to_its_spec_files() {
+    let repo = Repo::new(true);
+    // As aidb 0.4.0 wrote it: without paths.
+    let step = json!({ "kind": "activity", "event": "ticket_done", "phase": "ship",
+        "at": "2026-01-01T00:00:01.000000000Z", "detail": {}, "size": null, "design": null,
+        "spec": [{ "capability": "cart", "added": ["Add"], "modified": [], "removed": [],
+            "renamed": [] }] });
+    let mut written = line("s0000001", T1, step);
+    written["session"] = "s".into();
+    repo.put("2026-01-01-old", &[written]);
+    let files = repo.files();
+    let linked = || {
+        let found = repo.json(&["recall", "--path", ".work/specs/cart/spec.md"]);
+        found["others"].as_array().unwrap().len()
+    };
+    // The first use reads the files.
+    assert_eq!(linked(), 1);
+
+    // A local file that 0.4.0 made of them.
+    let local = || Connection::open(repo.file("local.db")).unwrap();
+    local()
+        .execute_batch(
+            "UPDATE entry SET paths = '[]'; DROP VIEW requirements; DROP VIEW specs;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    assert_eq!(linked(), 1);
+    local()
+        .execute_batch("UPDATE entry SET paths = '[]'")
+        .unwrap();
+    assert_eq!(linked(), 0);
+    repo.run(&["rebuild"]);
+    assert_eq!(linked(), 1);
+    assert_eq!(repo.files(), files);
+}
+
 // scenario: command-line/show the path
 #[test]
 fn a_repo_database_is_used_everywhere_instead_of_the_per_user_one() {

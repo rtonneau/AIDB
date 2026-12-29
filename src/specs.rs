@@ -86,6 +86,11 @@ pub(crate) fn spec_path(capability: &str) -> String {
     format!(".work/specs/{capability}/spec.md")
 }
 
+/// Whether a capability can be the folder of a spec file.
+pub(crate) fn is_folder_name(capability: &str) -> bool {
+    !["", ".", ".."].contains(&capability) && !capability.contains(['/', '\\'])
+}
+
 /// Makes the stored specs of the project in `dir` equal to those given as JSON. `db` is the
 /// per-user database.
 pub fn record(db: &Path, dir: &Path, input: &str) -> Result<String> {
@@ -140,7 +145,7 @@ fn parse(text: &str) -> Result<Input> {
 fn read_spec(mut fields: Map<String, Value>) -> Result<Spec> {
     let capability = one_line(&take::<String>(&mut fields, "capability")?);
     ensure!(
-        !["", ".", ".."].contains(&capability.as_str()) && !capability.contains(['/', '\\']),
+        is_folder_name(&capability),
         "field \"capability\" must be the name of one folder, not \"{capability}\""
     );
     let version = |title: &str, text: &str| Version {

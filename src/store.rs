@@ -738,6 +738,11 @@ fn apply(tx: &Connection, id: i64) -> Result<()> {
         }
         Event::Activity(step) => {
             let title = step.title(row.session.as_deref().unwrap_or_default());
+            // Worked out here and not stored with the step, so that older steps have it too.
+            let row = Row {
+                paths: serde_json::to_string(&step.spec_files())?,
+                ..row
+            };
             insert(
                 tx,
                 id,

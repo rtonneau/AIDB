@@ -15,6 +15,7 @@ use crate::project::{self, Project};
 use crate::report::LOCAL_PATH_WARNING;
 use crate::secret;
 use crate::shared;
+use crate::specs::{is_folder_name, spec_path};
 use crate::store::Store;
 
 /// A step as it is stored. The names are gps's own, known here or not.
@@ -682,7 +683,13 @@ impl Store {
                         topic: Some("gps".into()),
                         replaces: None,
                     };
-                    let row = self.append_derived(&tx, ctx, &event, &decision)?;
+                    // Unlike a step, a decision keeps its files in its own event. An amendment
+                    // has none, which would replace them.
+                    let ctx = Context {
+                        paths: input.step.spec_files(),
+                        ..ctx.clone()
+                    };
+                    let row = self.append_derived(&tx, &ctx, &event, &decision)?;
                     stored.decision = Some(self.name(row)?);
                     added.push(event);
                 }
@@ -842,6 +849,15 @@ impl Imported {
 impl Step {
     fn ticket(&self) -> Option<&str> {
         self.detail.get("ticket").and_then(Value::as_str)
+    }
+
+    /// The spec files of the capabilities that it changes.
+    pub(crate) fn spec_files(&self) -> Vec<String> {
+        self.spec
+            .iter()
+            .filter(|change| is_folder_name(&change.capability))
+            .map(|change| spec_path(&change.capability))
+            .collect()
     }
 
     /// The title of its entry, which search reads.
