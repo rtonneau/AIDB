@@ -9,4 +9,5 @@ pub mod recall;
 pub mod reminder;
 pub mod report;
 mod secret;
+pub mod shared;
 pub mod store;

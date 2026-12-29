@@ -3,32 +3,35 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use jiff::Timestamp;
 use rmcp::schemars;
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::event::{Change, Context, Event};
 use crate::secret;
+use crate::shared::{self, Repo};
 
 const SCHEMA_VERSION: i64 = 2;
 const SCHEMA: &str = include_str!("schema.sql");
 /// What version 2 added.
 const REMINDER: &str = include_str!("reminder.sql");
-const GUARD: &str = include_str!("guard.sql");
+pub(crate) const GUARD: &str = include_str!("guard.sql");
+pub(crate) const UNGUARD: &str = "DROP TRIGGER event_no_update; DROP TRIGGER event_no_delete;";
 
 pub struct Store {
     pub(crate) db: Connection,
+    /// The committed file, when `db` is the local file of a repo database.
+    repo: Option<Repo>,
 }
 
 /// A decision in force that a new one might replace.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Related {
-    #[serde(serialize_with = "as_text")]
-    pub id: i64,
+    pub id: String,
     pub title: String,
 }
 
@@ -49,11 +52,6 @@ impl std::str::FromStr for Id {
     }
 }
 
-/// How JSON output writes an id.
-pub(crate) fn as_text<S: Serializer>(id: &i64, out: S) -> Result<S::Ok, S::Error> {
-    out.collect_str(id)
-}
-
 /// The per-user database file.
 pub fn default_path() -> Result<PathBuf> {
     let dir = dirs::data_local_dir().context("could not find your local data folder")?;
@@ -62,6 +60,10 @@ pub fn default_path() -> Result<PathBuf> {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, None)
+    }
+
+    pub(crate) fn open_with(path: &Path, repo: Option<Repo>) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("could not create {}", dir.display()))?;
@@ -69,21 +71,31 @@ impl Store {
         let db =
             Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
         db.busy_timeout(Duration::from_secs(10))?;
+        // Before anything is changed: WAL mode would already convert the committed file.
+        ensure!(
+            repo.is_some() || !shared::is_marked(&db)?,
+            "{} belongs to a repo database, so it can't be the per-user one",
+            path.display()
+        );
         use_wal(&db)?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "secure_delete", "ON")?;
-        let mut store = Self { db };
+        let mut store = Self { db, repo };
         store.create_schema()?;
         Ok(store)
     }
 
     fn create_schema(&mut self) -> Result<()> {
-        let tx = self.write()?;
+        let tx = write(&mut self.db)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match version {
             0 => {
                 tx.execute_batch(SCHEMA)?;
                 tx.execute_batch(REMINDER)?;
+                if self.repo.is_some() {
+                    tx.execute_batch(shared::LOCAL)?;
+                    shared::mark(&tx, shared::LOCAL_FILE)?;
+                }
                 tx.execute_batch(GUARD)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
@@ -98,38 +110,44 @@ impl Store {
         Ok(())
     }
 
-    /// Takes the write lock at once, so that waiting writers queue.
-    fn write(&mut self) -> Result<Transaction<'_>> {
-        Ok(self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?)
-    }
-
     /// The row number that an id stands for. Whether there is such a row is checked where it
     /// is used.
     pub fn resolve(&self, id: &Id) -> Result<i64> {
-        match id {
-            Id::Number(number) => Ok(*number),
-            Id::Text(text) => {
-                let number = text.strip_prefix('#').unwrap_or(text);
-                number
-                    .parse()
-                    .map_err(|_| anyhow!("there is no decision or note #{number}"))
-            }
-        }
+        let id = match id {
+            Id::Number(number) => number.to_string(),
+            Id::Text(text) => text.strip_prefix('#').unwrap_or(text).to_owned(),
+        };
+        let row = match self.repo {
+            Some(_) => shared::find(&self.db, &id)?,
+            None => id.parse().ok(),
+        };
+        row.with_context(|| format!("there is no decision or note #{id}"))
+    }
+
+    /// Whether the event is published with a text that names a folder of this machine.
+    pub(crate) fn mentions_folder(&self, event: &mut Event) -> bool {
+        self.repo.as_ref().is_some_and(|repo| {
+            let texts = event.texts();
+            texts.iter().any(|text| repo.mentions_folder(text))
+        })
+    }
+
+    /// The id that people see for a row number.
+    pub fn name(&self, row: i64) -> rusqlite::Result<String> {
+        name(&self.db, self.repo.is_some(), row)
     }
 
     /// Adds one event and updates the state in the same transaction.
     pub fn append(&mut self, ctx: &Context, event: &Event) -> Result<i64> {
-        let tx = self.write()?;
-        let id = append(&tx, ctx, event)?;
+        let tx = write(&mut self.db)?;
+        let id = append(&tx, self.repo.as_ref(), ctx, event)?;
         tx.commit()?;
         Ok(id)
     }
 
     /// Adds the commits that the project doesn't have yet. Returns how many.
     pub fn append_commits(&mut self, project: &str, commits: &[Commit]) -> Result<usize> {
-        let tx = self.write()?;
+        let tx = write(&mut self.db)?;
         let project = current_key(&tx, project)?;
         let mut added = 0;
         for commit in commits {
@@ -146,7 +164,7 @@ impl Store {
                     ..Context::default()
                 };
                 let title = commit.title.clone();
-                append(&tx, &ctx, &Event::Commit { title })?;
+                append(&tx, self.repo.as_ref(), &ctx, &Event::Commit { title })?;
                 added += 1;
             }
         }
@@ -167,27 +185,33 @@ impl Store {
         if old == new || !used {
             return Ok(false);
         }
-        let tx = self.write()?;
+        let tx = write(&mut self.db)?;
         let ctx = Context {
             project: new,
             ..Context::default()
         };
-        append(&tx, &ctx, &Event::ProjectLinked { from: old.into() })?;
+        let event = Event::ProjectLinked { from: old.into() };
+        append(&tx, self.repo.as_ref(), &ctx, &event)?;
         tx.commit()?;
         Ok(true)
     }
 
     /// Recalculates the state from the event log. Returns the number of events.
     pub fn rebuild(&mut self) -> Result<usize> {
-        let tx = self.write()?;
-        let count = rebuild(&tx)?;
+        let tx = write(&mut self.db)?;
+        let count = rebuild(&tx, self.repo.is_some())?;
         tx.commit()?;
         Ok(count)
     }
 
     /// Removes the text of an event, and of its corrections, from the database.
     pub fn purge(&mut self, id: i64) -> Result<usize> {
-        let tx = self.write()?;
+        // Purging only the local file would leave the text in the committed one.
+        ensure!(
+            self.repo.is_none(),
+            "purge does not work in a repo database yet"
+        );
+        let tx = write(&mut self.db)?;
         let targets: Vec<(i64, String)> = tx
             .prepare(
                 "SELECT id, payload FROM event WHERE id = ?1
@@ -199,7 +223,7 @@ impl Store {
             targets.iter().any(|(target, _)| *target == id),
             "there is no event #{id}"
         );
-        tx.execute_batch("DROP TRIGGER event_no_update; DROP TRIGGER event_no_delete;")?;
+        tx.execute_batch(UNGUARD)?;
         for (target, payload) in &targets {
             let mut event: Event = serde_json::from_str(payload)?;
             event.redact();
@@ -209,7 +233,7 @@ impl Store {
             )?;
         }
         tx.execute_batch(GUARD)?;
-        rebuild(&tx)?;
+        rebuild(&tx, false)?;
         tx.commit()?;
         // Search segments and free pages can still hold the old text.
         self.db
@@ -237,7 +261,25 @@ pub struct Commit {
     pub title: String,
 }
 
-fn append(tx: &Connection, ctx: &Context, event: &Event) -> Result<i64> {
+/// Takes the write lock at once, so that waiting writers queue.
+pub(crate) fn write(db: &mut Connection) -> Result<Transaction<'_>> {
+    Ok(db.transaction_with_behavior(TransactionBehavior::Immediate)?)
+}
+
+fn append(tx: &Transaction, repo: Option<&Repo>, ctx: &Context, event: &Event) -> Result<i64> {
+    match repo {
+        Some(repo) => repo.append(tx, ctx, event),
+        None => insert_event(tx, ctx, event, false),
+    }
+}
+
+/// Adds an event to the log and the state of one file.
+pub(crate) fn insert_event(
+    tx: &Connection,
+    ctx: &Context,
+    event: &Event,
+    in_repo: bool,
+) -> Result<i64> {
     event.validate(ctx)?;
     let now = Timestamp::now();
     let at = match &ctx.at {
@@ -250,7 +292,7 @@ fn append(tx: &Connection, ctx: &Context, event: &Event) -> Result<i64> {
         Event::ProjectLinked { .. } => ctx.project.clone(),
         _ => current_key(tx, &ctx.project)?,
     };
-    check_target(tx, &project, event)?;
+    check_target(tx, &project, event, in_repo)?;
     let mut event = event.clone();
     event.hide_secrets();
     let paths: Vec<String> = ctx.paths.iter().map(|path| secret::hide(path)).collect();
@@ -271,6 +313,15 @@ fn append(tx: &Connection, ctx: &Context, event: &Event) -> Result<i64> {
     let id = tx.last_insert_rowid();
     apply(tx, id)?;
     Ok(id)
+}
+
+/// How people see a row number: as it is, or as the stable id in a repo database.
+fn name(db: &Connection, in_repo: bool, row: i64) -> rusqlite::Result<String> {
+    if in_repo {
+        shared::name(db, row)
+    } else {
+        Ok(row.to_string())
+    }
 }
 
 /// SQLite doesn't wait for a lock while it switches a new database to WAL, so this does.
@@ -303,8 +354,8 @@ fn current_key(db: &Connection, project: &str) -> Result<String> {
 }
 
 /// Refuses an event that refers to something it can't change.
-fn check_target(db: &Connection, project: &str, event: &Event) -> Result<()> {
-    let target = match event {
+fn check_target(db: &Connection, project: &str, event: &Event, in_repo: bool) -> Result<()> {
+    let row = match event {
         Event::Decision {
             replaces: Some(id), ..
         } => *id,
@@ -314,13 +365,16 @@ fn check_target(db: &Connection, project: &str, event: &Event) -> Result<()> {
     let found: Option<(String, String, Option<String>, Option<i64>)> = db
         .query_row(
             "SELECT project, kind, note_type, replaced_by FROM entry WHERE id = ?1",
-            [target],
+            [row],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
+    let name = |row| name(db, in_repo, row);
+    let target = name(row)?;
     let Some((owner, kind, note_type, replaced_by)) = found else {
         bail!("there is no decision or note #{target}");
     };
+    let replaced_by = replaced_by.map(name).transpose()?;
     ensure!(owner == project, "#{target} belongs to {owner}");
     match event {
         Event::Decision { .. } => {
@@ -342,10 +396,11 @@ fn check_target(db: &Connection, project: &str, event: &Event) -> Result<()> {
                     "SELECT 1 FROM entry WHERE id = ?1 AND id <> ?2 AND project = ?3
                      AND kind = 'decision' AND status = 'in force'",
                 )?
-                .exists(params![by, target, project])?;
+                .exists(params![by, row, project])?;
             ensure!(
                 valid,
-                "#{by} is not another decision in force in this project"
+                "#{} is not another decision in force in this project",
+                name(*by)?
             );
         }
         Event::Correction {
@@ -363,7 +418,7 @@ fn check_target(db: &Connection, project: &str, event: &Event) -> Result<()> {
     Ok(())
 }
 
-fn rebuild(tx: &Connection) -> Result<usize> {
+pub(crate) fn rebuild(tx: &Connection, in_repo: bool) -> Result<usize> {
     tx.execute_batch(
         "DELETE FROM entry; DELETE FROM session; DELETE FROM project_link; DELETE FROM entry_text;",
     )?;
@@ -372,7 +427,10 @@ fn rebuild(tx: &Connection) -> Result<usize> {
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for id in &ids {
-        apply(tx, *id).with_context(|| format!("could not apply event #{id}"))?;
+        apply(tx, *id).with_context(|| {
+            let id = name(tx, in_repo, *id).unwrap_or_else(|_| id.to_string());
+            format!("could not apply event #{id}")
+        })?;
     }
     Ok(ids.len())
 }
@@ -539,9 +597,10 @@ fn insert(
     Ok(())
 }
 
+/// `new` is 0 when a repo database doesn't have the newer decision.
 fn replace(tx: &Connection, old: i64, new: i64) -> Result<()> {
     tx.execute(
-        "UPDATE entry SET status = 'replaced', replaced_by = ?2 WHERE id = ?1",
+        "UPDATE entry SET status = 'replaced', replaced_by = nullif(?2, 0) WHERE id = ?1",
         params![old, new],
     )?;
     Ok(())

@@ -1,7 +1,7 @@
 //! What happens when a Claude Code session starts or ends.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use clap::ValueEnum;
@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::event::{Context, Event};
 use crate::project::{self, Project};
 use crate::reminder::Occasion;
-use crate::store::Store;
+use crate::shared;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Moment {
@@ -31,12 +31,13 @@ struct Input {
     hook_event_name: Option<String>,
 }
 
-/// Returns the text that Claude Code adds to the session.
-pub fn run(store: &mut Store, moment: Moment, mut input: impl Read) -> Result<String> {
+/// Returns the text that Claude Code adds to the session. `db` is the per-user database.
+pub fn run(db: &Path, moment: Moment, mut input: impl Read) -> Result<String> {
     let mut text = String::new();
     input.read_to_string(&mut text)?;
     let input: Input = serde_json::from_str(&text).context("the hook input is not as expected")?;
     let dir = project_dir().unwrap_or(input.cwd);
+    let store = &mut shared::open(db, &dir)?;
     let ctx = Context {
         project: Project::find(&dir)?.register(store)?,
         session: Some(input.session_id.clone()),

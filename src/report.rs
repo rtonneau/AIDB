@@ -9,15 +9,17 @@ use serde::Serialize;
 use crate::event::{Context, Event};
 use crate::paths::{Checkout, Missing, ends_with, touches};
 use crate::recall::{Hit, Scope};
-use crate::store::{Related, Store, as_text};
+use crate::store::{Related, Store};
 
 /// What recording an event led to.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Recorded {
-    #[serde(serialize_with = "as_text")]
-    pub id: i64,
+    pub id: String,
     /// Some text was marked private or looks like a secret, and was left out.
     pub hidden: bool,
+    /// A text in the committed file names the checkout or the home folder.
+    pub local_path: bool,
     /// Decisions in force that a new one might replace.
     pub related: Vec<Related>,
 }
@@ -26,11 +28,12 @@ impl Recorded {
     /// The answer in words. `how` says how to mark a decision as replaced; the new
     /// decision's number follows it.
     pub fn text(&self, how: &str) -> String {
-        let id = self.id;
+        let id = &self.id;
         let mut out = format!("Recorded #{id}");
         if self.hidden {
             out.push_str(". Text that was marked private or looks like a secret was left out");
         }
+        out.push_str(self.warning());
         if !self.related.is_empty() {
             out.push_str("\nRelated decisions still in force:");
             for r in &self.related {
@@ -39,6 +42,15 @@ impl Recorded {
             let _ = write!(out, "\nIf #{id} replaces one of them, {how} {id}");
         }
         out
+    }
+
+    /// Follows the answer when a text will show others a folder of this machine.
+    pub(crate) fn warning(&self) -> &'static str {
+        if self.local_path {
+            ". A text mentions a local folder path, which will be published with the committed file"
+        } else {
+            ""
+        }
     }
 }
 
@@ -75,8 +87,7 @@ pub struct Recalled {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
-    #[serde(serialize_with = "as_text")]
-    pub id: i64,
+    pub id: String,
     pub project: String,
     pub at: String,
     pub kind: String,
@@ -93,8 +104,7 @@ pub struct Entry {
 /// The newer decision that took the place of one.
 #[derive(Debug, Serialize)]
 pub struct Replacement {
-    #[serde(serialize_with = "as_text")]
-    pub id: i64,
+    pub id: String,
     pub title: String,
 }
 
@@ -120,8 +130,9 @@ impl Store {
             _ => Vec::new(),
         };
         Ok(Recorded {
-            id,
+            id: self.name(id)?,
             hidden: clean != *event,
+            local_path: self.mentions_folder(&mut clean),
             related,
         })
     }

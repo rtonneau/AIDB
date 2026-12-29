@@ -17,13 +17,14 @@ A failure prints nothing on standard output. The message is text on standard err
 Every `record` subcommand prints the same object.
 
 ```json
-{"schemaVersion":2,"id":"2","hidden":false,"related":[{"id":"1","title":"Use Postgres"}]}
+{"schemaVersion":2,"id":"2","hidden":false,"localPath":false,"related":[{"id":"1","title":"Use Postgres"}]}
 ```
 
 | Field | Meaning |
 |---|---|
 | `id` | the id of the new event |
 | `hidden` | text that was marked private or looks like a secret was left out |
+| `localPath` | a text mentions the folder of the checkout or your home folder, and will be published with the committed file of a repo database. The text is kept as written. Always `false` in the per-user database |
 | `related` | up to three decisions in force that a new decision might replace. Empty for everything else, and for a decision recorded with `--replaces` |
 
 ## recall

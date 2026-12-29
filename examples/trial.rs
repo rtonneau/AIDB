@@ -55,7 +55,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn load(store: &mut Store, lines: &str) -> Result<HashMap<i64, String>> {
+fn load(store: &mut Store, lines: &str) -> Result<HashMap<String, String>> {
     let (mut by_ref, mut refs) = (HashMap::new(), HashMap::new());
     let mut dead = Vec::new();
     for line in lines.lines() {
@@ -95,7 +95,7 @@ fn load(store: &mut Store, lines: &str) -> Result<HashMap<i64, String>> {
             dead.push((id, status));
         }
         by_ref.insert(text("key"), id);
-        refs.insert(id, text("key"));
+        refs.insert(id.to_string(), text("key"));
     }
     for (target, status) in dead {
         let by = status
@@ -119,7 +119,7 @@ fn load(store: &mut Store, lines: &str) -> Result<HashMap<i64, String>> {
     Ok(refs)
 }
 
-fn questions(store: &Store, refs: &HashMap<i64, String>, json: &str) -> Result<()> {
+fn questions(store: &Store, refs: &HashMap<String, String>, json: &str) -> Result<()> {
     let questions: Vec<(String, String, String)> = serde_json::from_str(json)?;
     let mut found = [0, 0];
     for (question, right, keywords) in &questions {

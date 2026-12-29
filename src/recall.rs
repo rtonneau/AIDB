@@ -22,7 +22,7 @@ pub enum Scope {
 
 #[derive(Debug, PartialEq)]
 pub struct Hit {
-    pub id: i64,
+    pub id: String,
     pub project: String,
     pub at: String,
     pub kind: String,
@@ -33,7 +33,7 @@ pub struct Hit {
     pub topic: Option<String>,
     pub status: String,
     pub status_note: Option<String>,
-    pub replaced_by: Option<(i64, String)>,
+    pub replaced_by: Option<(String, String)>,
     /// Files and folders that it is about, as they were called when it was recorded.
     pub paths: Vec<String>,
 }
@@ -41,11 +41,11 @@ pub struct Hit {
 const COLUMNS: &str = "e.id, e.project, e.at, e.kind, e.title, e.body, e.topic, e.status,
     e.status_note, r.id, r.title, e.paths, e.note_type";
 
-fn read_hit(r: &Row) -> rusqlite::Result<Hit> {
+fn read_hit(store: &Store, r: &Row) -> rusqlite::Result<Hit> {
     let newer: Option<i64> = r.get(9)?;
     let paths: String = r.get(11)?;
     Ok(Hit {
-        id: r.get(0)?,
+        id: store.name(r.get(0)?)?,
         project: r.get(1)?,
         at: r.get(2)?,
         kind: r.get(3)?,
@@ -56,7 +56,7 @@ fn read_hit(r: &Row) -> rusqlite::Result<Hit> {
         status: r.get(7)?,
         status_note: r.get(8)?,
         replaced_by: newer
-            .map(|id| Ok::<_, rusqlite::Error>((id, r.get(10)?)))
+            .map(|id| Ok::<_, rusqlite::Error>((store.name(id)?, r.get(10)?)))
             .transpose()?,
         paths: serde_json::from_str(&paths).unwrap_or_default(),
     })
@@ -84,7 +84,7 @@ impl Store {
         let hits = stmt
             .query_map(
                 params![words, project, scope == Scope::Decisions, limit as i64],
-                read_hit,
+                |r| read_hit(self, r),
             )?
             .collect::<rusqlite::Result<_>>()?;
         Ok(hits)
@@ -102,7 +102,9 @@ impl Store {
              ORDER BY e.status IN ('in force', 'open', 'noted') DESC, e.at DESC, e.id DESC"
         ))?;
         let hits = stmt
-            .query_map(params![project, scope == Scope::Decisions, words], read_hit)?
+            .query_map(params![project, scope == Scope::Decisions, words], |r| {
+                read_hit(self, r)
+            })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(hits)
     }
@@ -125,7 +127,7 @@ impl Store {
         let related = stmt
             .query_map(params![project, id, topic, words, limit as i64], |r| {
                 Ok(Related {
-                    id: r.get(0)?,
+                    id: self.name(r.get(0)?)?,
                     title: r.get(1)?,
                 })
             })?

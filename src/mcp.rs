@@ -13,6 +13,7 @@ use crate::hook::project_dir;
 use crate::paths::Checkout;
 use crate::project::{self, Project};
 use crate::report::Ask;
+use crate::shared;
 use crate::store::{Id, Store};
 
 const INSTRUCTIONS: &str = "The project's memory: what was decided and why, and what happened. \
@@ -22,6 +23,7 @@ const INSTRUCTIONS: &str = "The project's memory: what was decided and why, and 
 
 #[derive(Clone)]
 struct Server {
+    /// The per-user database.
     db: PathBuf,
     dir: PathBuf,
 }
@@ -150,7 +152,7 @@ impl Server {
 impl Server {
     /// Opens the database for one call, so that nothing stays locked in between.
     fn open(&self) -> Result<(Store, String)> {
-        let mut store = Store::open(&self.db)?;
+        let mut store = shared::open(&self.db, &self.dir)?;
         let project = Project::find(&self.dir)?.register(&mut store)?;
         Ok((store, project))
     }
@@ -225,8 +227,9 @@ impl Server {
             change,
             reason: input.reason,
         };
-        store.append(&ctx, &event)?;
-        Ok(format!("Corrected #{target}"))
+        let recorded = store.record(&ctx, &event)?;
+        let id = store.name(target)?;
+        Ok(format!("Corrected #{id}{}", recorded.warning()))
     }
 
     fn try_recall(&self, input: &RecallInput) -> Result<String> {
@@ -234,8 +237,12 @@ impl Server {
             input.path.is_some() || !input.query.trim().is_empty(),
             "give a query or a path"
         );
-        let (store, project) = self.open()?;
-        let project = (!input.all_projects).then_some(project);
+        let (store, project) = if input.all_projects {
+            (Store::open(&self.db)?, None)
+        } else {
+            let (store, project) = self.open()?;
+            (store, Some(project))
+        };
         let limit = input.limit.unwrap_or(5).min(50);
         store.recall_text(&Ask {
             project: project.as_deref(),

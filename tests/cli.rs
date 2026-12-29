@@ -659,12 +659,15 @@ fn json_of(cli: &Cli, args: &[&str]) -> Value {
 fn record_prints_json() {
     let cli = Cli::new();
     let record = |args: &[&str]| json_of(&cli, &[&["record"], args, &["--json"]].concat());
-    let done = |id: u8| json!({ "schemaVersion": 2, "id": id.to_string(), "hidden": false, "related": [] });
+    let done = |id: u8| {
+        json!({ "schemaVersion": 2, "id": id.to_string(), "hidden": false, "localPath": false,
+        "related": [] })
+    };
     let decide = |title| record(&["decision", title, "--reason", "Why", "--topic", "db"]);
     assert_eq!(decide("Use Postgres"), done(1));
     assert_eq!(
         decide("Use SQLite"),
-        json!({ "schemaVersion": 2, "id": "2", "hidden": false,
+        json!({ "schemaVersion": 2, "id": "2", "hidden": false, "localPath": false,
             "related": [{ "id": "1", "title": "Use Postgres" }] })
     );
     assert_eq!(record(&["replace", "1", "--by", "2"]), done(3));

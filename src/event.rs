@@ -145,9 +145,9 @@ impl Event {
         Ok(())
     }
 
-    /// Hides secrets in everything a person or an agent wrote.
-    pub(crate) fn hide_secrets(&mut self) {
-        let texts: Vec<&mut String> = match self {
+    /// Everything a person or an agent wrote.
+    pub(crate) fn texts(&mut self) -> Vec<&mut String> {
+        match self {
             Self::SessionStarted | Self::ProjectLinked { .. } => Vec::new(),
             Self::SessionEnded { summary } | Self::SessionSummary { summary } => vec![summary],
             Self::Commit { title } => vec![title],
@@ -167,8 +167,11 @@ impl Event {
                 }
                 texts
             }
-        };
-        for text in texts {
+        }
+    }
+
+    pub(crate) fn hide_secrets(&mut self) {
+        for text in self.texts() {
             *text = secret::hide(text);
         }
     }

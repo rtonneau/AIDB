@@ -10,13 +10,14 @@ use aidb::paths::Checkout;
 use aidb::project::{self, Project};
 use aidb::report::{Ask, to_json};
 use aidb::store::{Id, Store, default_path};
-use aidb::{hook, init, mcp};
+use aidb::{hook, init, mcp, shared};
 
 /// Local project memory: history and decisions in one SQLite database.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// Database file. The default is aidb/aidb.db in your local data folder.
+    /// Per-user database file. The default is aidb/aidb.db in your local data folder. A project
+    /// with a repo database uses that one instead.
     #[arg(long, global = true, env = "AIDB_PATH")]
     db: Option<PathBuf>,
     /// The project's folder.
@@ -212,15 +213,24 @@ fn main() -> Result<()> {
         None => default_path()?,
     };
     if let Cmd::Path = cli.command {
-        println!("{}", path.display());
+        println!("{}", shared::local_path(&cli.dir).unwrap_or(path).display());
         return Ok(());
     }
     match cli.command {
         Cmd::Init { undo: true } => return init::undo(&cli.dir),
         Cmd::Mcp => return mcp::serve(path),
+        Cmd::Hook { event } => {
+            print!("{}", hook::run(&path, event, std::io::stdin())?);
+            return Ok(());
+        }
         _ => {}
     }
-    let mut store = Store::open(&path)?;
+    // Only the per-user database holds more than one project.
+    let mut store = if let Cmd::Recall { all: true, .. } = cli.command {
+        Store::open(&path)?
+    } else {
+        shared::open(&path, &cli.dir)?
+    };
     match cli.command {
         Cmd::Record(record) => {
             let project = Project::find(&cli.dir)?.register(&mut store)?;
@@ -287,7 +297,8 @@ fn main() -> Result<()> {
             let id = store.resolve(&id)?;
             ensure!(
                 yes,
-                "this can't be undone. Add --yes to remove the text of #{id}"
+                "this can't be undone. Add --yes to remove the text of #{}",
+                store.name(id)?
             );
             println!("Removed the text of {} events", store.purge(id)?);
         }
@@ -296,8 +307,7 @@ fn main() -> Result<()> {
             let (_, added) = project::sync(&mut store, &cli.dir)?;
             println!("Added {added} commits to the history");
         }
-        Cmd::Hook { event } => print!("{}", hook::run(&mut store, event, std::io::stdin())?),
-        Cmd::Path | Cmd::Mcp => unreachable!("handled above"),
+        Cmd::Path | Cmd::Mcp | Cmd::Hook { .. } => unreachable!("handled above"),
     }
     Ok(())
 }

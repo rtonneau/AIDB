@@ -7,7 +7,7 @@ use rusqlite::{Params, Row, params};
 use serde::Serialize;
 
 use crate::report::Replacement;
-use crate::store::{Store, as_text};
+use crate::store::Store;
 
 /// Claude Code cuts hook output off at 10,000 characters. This leaves room for more.
 pub const MAX_CHARS: usize = 4_000;
@@ -57,8 +57,7 @@ pub struct LastSession {
 
 #[derive(Debug, Serialize)]
 pub struct Latest {
-    #[serde(serialize_with = "as_text")]
-    pub id: i64,
+    pub id: String,
     pub at: String,
     pub kind: String,
     pub title: String,
@@ -66,8 +65,7 @@ pub struct Latest {
 
 #[derive(Debug, Serialize)]
 pub struct InForce {
-    #[serde(serialize_with = "as_text")]
-    pub id: i64,
+    pub id: String,
     pub at: String,
     pub title: String,
     pub topic: Option<String>,
@@ -76,8 +74,7 @@ pub struct InForce {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotInForce {
-    #[serde(serialize_with = "as_text")]
-    pub id: i64,
+    pub id: String,
     pub at: String,
     pub title: String,
     pub status: String,
@@ -87,8 +84,7 @@ pub struct NotInForce {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Open {
-    #[serde(serialize_with = "as_text")]
-    pub id: i64,
+    pub id: String,
     pub at: String,
     pub note_type: String,
     pub title: String,
@@ -258,7 +254,7 @@ impl Store {
             params![project, MAX_LATEST as i64],
             |r| {
                 Ok(Latest {
-                    id: r.get(0)?,
+                    id: self.name(r.get(0)?)?,
                     at: r.get(1)?,
                     kind: r.get(2)?,
                     title: r.get(3)?,
@@ -275,7 +271,7 @@ impl Store {
             [project],
             |r| {
                 Ok(InForce {
-                    id: r.get(0)?,
+                    id: self.name(r.get(0)?)?,
                     at: r.get(1)?,
                     title: r.get(2)?,
                     topic: r.get(3)?,
@@ -297,13 +293,13 @@ impl Store {
             |r| {
                 let newer: Option<i64> = r.get(4)?;
                 Ok(NotInForce {
-                    id: r.get(0)?,
+                    id: self.name(r.get(0)?)?,
                     at: r.get(1)?,
                     title: r.get(2)?,
                     status: r.get(3)?,
                     replaced_by: match newer {
                         Some(id) => Some(Replacement {
-                            id,
+                            id: self.name(id)?,
                             title: r.get(5)?,
                         }),
                         None => None,
@@ -322,7 +318,7 @@ impl Store {
             params![project, sql_limit(limit)],
             |r| {
                 Ok(Open {
-                    id: r.get(0)?,
+                    id: self.name(r.get(0)?)?,
                     at: r.get(1)?,
                     note_type: r.get(2)?,
                     title: r.get(3)?,
