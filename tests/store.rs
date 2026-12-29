@@ -123,7 +123,10 @@ fn a_replaced_decision_is_no_longer_in_force() {
         .store
         .recall(Some("p"), "postgres?", Scope::Decisions, 5)
         .unwrap();
-    assert_eq!(hits[0].replaced_by, Some((new, "Use SQLite".into())));
+    assert_eq!(
+        hits[0].replaced_by,
+        Some((new.to_string(), "Use SQLite".into()))
+    );
 }
 
 #[test]
@@ -432,7 +435,10 @@ fn a_new_decision_points_at_related_ones() {
         .append(&ctx("p"), &decision("Use SQLite", None))
         .unwrap();
     let related = db.store.related(new, 3).unwrap();
-    assert_eq!(related.iter().map(|r| r.id).collect::<Vec<_>>(), [old]);
+    assert_eq!(
+        related.iter().map(|r| &r.id).collect::<Vec<_>>(),
+        [&old.to_string()]
+    );
 }
 
 #[test]
@@ -535,7 +541,10 @@ fn a_database_from_version_1_is_upgraded() {
         .unwrap();
     let outside = old.outside();
     outside
-        .execute_batch("DROP TABLE reminder; PRAGMA user_version = 1;")
+        .execute_batch(
+            "DROP TABLE reminder; DROP INDEX event_derived;
+             ALTER TABLE event DROP COLUMN derived_id; PRAGMA user_version = 1;",
+        )
         .unwrap();
     let mut store = Store::open(&old.dir.path().join("aidb.db")).unwrap();
     assert!(store.overview("p").unwrap().contains("Kept"));

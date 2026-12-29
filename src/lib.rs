@@ -1,4 +1,5 @@
 pub mod event;
+pub mod gps;
 pub mod hook;
 pub mod init;
 pub mod mcp;
@@ -9,4 +10,5 @@ pub mod recall;
 pub mod reminder;
 pub mod report;
 mod secret;
+pub mod shared;
 pub mod store;

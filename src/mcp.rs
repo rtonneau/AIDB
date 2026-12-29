@@ -13,7 +13,8 @@ use crate::hook::project_dir;
 use crate::paths::Checkout;
 use crate::project::{self, Project};
 use crate::report::Ask;
-use crate::store::Store;
+use crate::shared;
+use crate::store::{Id, Store};
 
 const INSTRUCTIONS: &str = "The project's memory: what was decided and why, and what happened. \
     Recall before you make or change a design choice, and with a path before you change a file. Record each decision when it is made, with \
@@ -22,6 +23,7 @@ const INSTRUCTIONS: &str = "The project's memory: what was decided and why, and 
 
 #[derive(Clone)]
 struct Server {
+    /// The per-user database.
     db: PathBuf,
     dir: PathBuf,
 }
@@ -50,8 +52,8 @@ struct RecordInput {
     body: String,
     /// A short subject that groups related entries, such as "storage".
     topic: Option<String>,
-    /// The number of the earlier decision that this decision replaces.
-    replaces: Option<i64>,
+    /// The id of the earlier decision that this decision replaces.
+    replaces: Option<Id>,
     /// Files or folders that this is about. For a decision, give those that must follow it, so
     /// that it is found before they are changed.
     #[serde(default)]
@@ -77,13 +79,13 @@ enum Action {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 struct CorrectInput {
-    /// The number of the decision or note.
-    id: i64,
+    /// The id of the decision or note.
+    id: Id,
     action: Action,
     /// Why, or how it was settled.
     reason: String,
-    /// For replace: the number of the decision that replaces it.
-    by: Option<i64>,
+    /// For replace: the id of the decision that replaces it.
+    by: Option<Id>,
     /// For amend.
     title: Option<String>,
     /// For amend.
@@ -150,7 +152,7 @@ impl Server {
 impl Server {
     /// Opens the database for one call, so that nothing stays locked in between.
     fn open(&self) -> Result<(Store, String)> {
-        let mut store = Store::open(&self.db)?;
+        let mut store = shared::open(&self.db, &self.dir)?;
         let project = Project::find(&self.dir)?.register(&mut store)?;
         Ok((store, project))
     }
@@ -183,7 +185,7 @@ impl Server {
                 title,
                 reason: body,
                 topic,
-                replaces: input.replaces,
+                replaces: input.replaces.map(|id| store.resolve(&id)).transpose()?,
             },
             Kind::Finding => note(NoteType::Finding, title, body, topic),
             Kind::Problem => note(NoteType::Problem, title, body, topic),
@@ -195,6 +197,7 @@ impl Server {
     }
 
     fn try_correct(&self, input: CorrectInput) -> Result<String> {
+        let (mut store, project) = self.open()?;
         let change = match input.action {
             Action::Amend => Change::Amend {
                 title: input.title,
@@ -203,13 +206,18 @@ impl Server {
             },
             Action::Withdraw => Change::Withdraw,
             Action::Resolve => Change::Resolve,
-            Action::Replace => Change::ReplacedBy {
-                by: input
+            Action::Replace => {
+                let by = input
                     .by
-                    .context("give the number of the newer decision in by")?,
-            },
+                    .context("give the number of the newer decision in by")?;
+                Change::ReplacedBy {
+                    by: store.resolve(&by)?,
+                }
+            }
         };
-        let (mut store, project) = self.open()?;
+        let target = store.resolve(&input.id)?;
+        // Before it is recorded, because git can take the target away after that.
+        let id = store.name(target)?;
         let ctx = Context {
             project,
             commit: project::head(&self.dir),
@@ -217,12 +225,12 @@ impl Server {
             ..Context::default()
         };
         let event = Event::Correction {
-            target: input.id,
+            target,
             change,
             reason: input.reason,
         };
-        store.append(&ctx, &event)?;
-        Ok(format!("Corrected #{}", input.id))
+        let recorded = store.record(&ctx, &event)?;
+        Ok(format!("Corrected #{id}{}", recorded.warning()))
     }
 
     fn try_recall(&self, input: &RecallInput) -> Result<String> {
@@ -230,8 +238,12 @@ impl Server {
             input.path.is_some() || !input.query.trim().is_empty(),
             "give a query or a path"
         );
-        let (store, project) = self.open()?;
-        let project = (!input.all_projects).then_some(project);
+        let (store, project) = if input.all_projects {
+            (Store::open(&self.db)?, None)
+        } else {
+            let (store, project) = self.open()?;
+            (store, Some(project))
+        };
         let limit = input.limit.unwrap_or(5).min(50);
         store.recall_text(&Ask {
             project: project.as_deref(),

@@ -3,6 +3,7 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::gps::Step;
 use crate::secret;
 
 /// What happened. Stored as JSON in the event log.
@@ -42,6 +43,8 @@ pub enum Event {
     ProjectLinked {
         from: String,
     },
+    /// A step that gps took during spec-driven development.
+    Activity(Step),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +106,7 @@ impl Event {
             Self::Note { .. } => "note",
             Self::Correction { .. } => "correction",
             Self::ProjectLinked { .. } => "project_linked",
+            Self::Activity(_) => "activity",
         }
     }
 
@@ -140,14 +144,17 @@ impl Event {
                     "the corrected title is empty"
                 );
             }
+            Self::Activity(_) => {
+                ensure!(ctx.session.is_some(), "a gps step needs a session id");
+            }
             Self::Correction { .. } | Self::ProjectLinked { .. } => {}
         }
         Ok(())
     }
 
-    /// Hides secrets in everything a person or an agent wrote.
-    pub(crate) fn hide_secrets(&mut self) {
-        let texts: Vec<&mut String> = match self {
+    /// Everything a person or an agent wrote.
+    pub(crate) fn texts(&mut self) -> Vec<&mut String> {
+        match self {
             Self::SessionStarted | Self::ProjectLinked { .. } => Vec::new(),
             Self::SessionEnded { summary } | Self::SessionSummary { summary } => vec![summary],
             Self::Commit { title } => vec![title],
@@ -167,10 +174,27 @@ impl Event {
                 }
                 texts
             }
-        };
-        for text in texts {
+            Self::Activity(step) => step.texts(),
+        }
+    }
+
+    pub(crate) fn hide_secrets(&mut self) {
+        if let Self::Activity(step) = self {
+            step.hide_names();
+        }
+        for text in self.texts() {
             *text = secret::hide(text);
         }
+    }
+
+    /// Whether anything that somebody wrote answers to `found`, also the name of a field.
+    pub(crate) fn any_text(&mut self, found: impl Fn(&str) -> bool) -> bool {
+        if let Self::Activity(step) = self
+            && step.any_name(&found)
+        {
+            return true;
+        }
+        self.texts().iter().any(|text| found(text))
     }
 
     /// Removes everything a person wrote, and keeps how events relate.
@@ -207,6 +231,7 @@ impl Event {
                     *topic = None;
                 }
             }
+            Self::Activity(step) => step.redact(GONE),
         }
     }
 }

@@ -131,7 +131,7 @@ pub fn commits(dir: &Path) -> Result<Vec<Commit>> {
         .collect())
 }
 
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)

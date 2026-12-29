@@ -147,6 +147,13 @@ fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
 }
 
+/// Whether a path from `normalize` is in the project.
+pub(crate) fn is_inside(path: &str) -> bool {
+    let path = path.replace('\\', "/");
+    // A name with a colon at its end is a drive or the start of an address, as in file:///C:/a.
+    !is_absolute(&path) && tidy(&path).is_some() && !path.split('/').any(|name| name.ends_with(':'))
+}
+
 /// Takes out `.` and `..`. Nothing when the path leaves the project.
 fn tidy(path: &str) -> Option<String> {
     let mut names = Vec::new();

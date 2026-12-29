@@ -13,10 +13,13 @@ use crate::store::{Related, Store};
 
 /// What recording an event led to.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Recorded {
-    pub id: i64,
+    pub id: String,
     /// Some text was marked private or looks like a secret, and was left out.
     pub hidden: bool,
+    /// A text in the committed file names the checkout or the home folder.
+    pub local_path: bool,
     /// Decisions in force that a new one might replace.
     pub related: Vec<Related>,
 }
@@ -25,11 +28,12 @@ impl Recorded {
     /// The answer in words. `how` says how to mark a decision as replaced; the new
     /// decision's number follows it.
     pub fn text(&self, how: &str) -> String {
-        let id = self.id;
+        let id = &self.id;
         let mut out = format!("Recorded #{id}");
         if self.hidden {
             out.push_str(". Text that was marked private or looks like a secret was left out");
         }
+        out.push_str(self.warning());
         if !self.related.is_empty() {
             out.push_str("\nRelated decisions still in force:");
             for r in &self.related {
@@ -39,10 +43,23 @@ impl Recorded {
         }
         out
     }
+
+    /// Follows the answer when a text will show others a folder of this machine.
+    pub(crate) fn warning(&self) -> &'static str {
+        if self.local_path {
+            LOCAL_PATH_WARNING
+        } else {
+            ""
+        }
+    }
 }
 
+/// Follows an answer when a committed text names the checkout or the home folder.
+pub(crate) const LOCAL_PATH_WARNING: &str =
+    ". A text mentions a local folder path, which will be published with the committed file";
+
 /// The version of the JSON that commands print. See docs/json.md.
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 /// One JSON object with the version first.
 pub fn to_json(data: &impl Serialize) -> Result<String> {
@@ -70,11 +87,11 @@ pub struct Recalled {
     pub truncated: bool,
 }
 
-/// One decision, note or commit.
+/// One decision, note, commit or gps step.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
-    pub id: i64,
+    pub id: String,
     pub project: String,
     pub at: String,
     pub kind: String,
@@ -91,7 +108,7 @@ pub struct Entry {
 /// The newer decision that took the place of one.
 #[derive(Debug, Serialize)]
 pub struct Replacement {
-    pub id: i64,
+    pub id: String,
     pub title: String,
 }
 
@@ -109,16 +126,19 @@ pub struct PathState {
 impl Store {
     /// Records an event, and points at decisions that it might replace.
     pub fn record(&mut self, ctx: &Context, event: &Event) -> Result<Recorded> {
-        let id = self.append(ctx, event)?;
+        let (id, related) = self.append_then(ctx, event, |store, row| {
+            let related = match event {
+                Event::Decision { replaces: None, .. } => store.related(row, 3)?,
+                _ => Vec::new(),
+            };
+            Ok((store.name(row)?, related))
+        })?;
         let mut clean = event.clone();
         clean.hide_secrets();
-        let related = match event {
-            Event::Decision { replaces: None, .. } => self.related(id, 3)?,
-            _ => Vec::new(),
-        };
         Ok(Recorded {
             id,
             hidden: clean != *event,
+            local_path: self.mentions_folder(&mut clean),
             related,
         })
     }

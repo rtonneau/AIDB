@@ -9,14 +9,15 @@ use aidb::event::{Change, Context, Event, NoteType};
 use aidb::paths::Checkout;
 use aidb::project::{self, Project};
 use aidb::report::{Ask, to_json};
-use aidb::store::{Store, default_path};
-use aidb::{hook, init, mcp};
+use aidb::store::{Id, Store, default_path};
+use aidb::{gps, hook, init, mcp, shared};
 
 /// Local project memory: history and decisions in one SQLite database.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// Database file. The default is aidb/aidb.db in your local data folder.
+    /// Per-user database file. The default is aidb/aidb.db in your local data folder. A project
+    /// with a repo database uses that one instead.
     #[arg(long, global = true, env = "AIDB_PATH")]
     db: Option<PathBuf>,
     /// The project's folder.
@@ -50,16 +51,27 @@ enum Cmd {
     },
     /// Show the project on one page.
     Overview,
+    /// Keep what gps does with the project's memory.
+    #[command(subcommand)]
+    Gps(Gps),
     /// Add the git commits that are not recorded yet.
     Sync,
     /// Recalculate the state from the event log.
     Rebuild,
     /// Remove the text of an event for good, for example a secret.
     Purge {
-        id: i64,
+        id: Id,
         /// Confirm that the text can't be recovered.
         #[arg(long)]
         yes: bool,
+    },
+    /// Write the events of two versions of a repo database over the second file. Git runs this
+    /// itself.
+    Merge {
+        /// The version that both come from. Can be an empty file.
+        base: PathBuf,
+        ours: PathBuf,
+        theirs: PathBuf,
     },
     /// Show where the database is.
     Path,
@@ -68,6 +80,10 @@ enum Cmd {
         /// Take out everything that init added. The recorded history stays.
         #[arg(long)]
         undo: bool,
+        /// Also keep this project's memory in its git repository, in .work/aidb, and copy its
+        /// history there.
+        #[arg(long, conflicts_with = "undo")]
+        repo: bool,
     },
     /// Offer the tools to Claude Code. Claude Code runs this itself.
     #[command(hide = true)]
@@ -75,6 +91,14 @@ enum Cmd {
     /// Handle a Claude Code event. Claude Code runs this itself.
     #[command(hide = true)]
     Hook { event: hook::Moment },
+}
+
+#[derive(Subcommand)]
+enum Gps {
+    /// Store one gps step, given as JSON on standard input. See docs/gps.md.
+    Record,
+    /// Add the steps of the gps sessions in .work/sessions that are not stored yet.
+    Import,
 }
 
 /// What `sync --json` prints.
@@ -94,7 +118,7 @@ enum Record {
         reason: String,
         /// The earlier decision that this one replaces.
         #[arg(long, value_name = "ID")]
-        replaces: Option<i64>,
+        replaces: Option<Id>,
         #[command(flatten)]
         about: About,
     },
@@ -106,7 +130,7 @@ enum Record {
     Question(Note),
     /// Change the text of a decision or note.
     Amend {
-        id: i64,
+        id: Id,
         #[arg(long)]
         title: Option<String>,
         /// The new reason or details. Use - to read it from standard input.
@@ -123,23 +147,23 @@ enum Record {
     },
     /// Say that a decision or note no longer applies, with nothing in its place.
     Withdraw {
-        id: i64,
+        id: Id,
         #[arg(long)]
         reason: String,
     },
     /// Say that one recorded decision replaces another.
     Replace {
         /// The old decision.
-        id: i64,
+        id: Id,
         /// The decision that replaces it.
         #[arg(long, value_name = "ID")]
-        by: i64,
+        by: Id,
         #[arg(long, default_value = "")]
         reason: String,
     },
     /// Settle a problem or a question.
     Resolve {
-        id: i64,
+        id: Id,
         /// How it was settled.
         #[arg(long)]
         reason: String,
@@ -207,20 +231,44 @@ fn main() -> Result<()> {
             ),
         "--json works with record, recall, sync and overview"
     );
+    // Needs no database but the ones it is given.
+    if let Cmd::Merge { base, ours, theirs } = &cli.command {
+        return shared::merge(base, ours, theirs);
+    }
     let path = match cli.db {
         Some(path) => path,
         None => default_path()?,
     };
     if let Cmd::Path = cli.command {
-        println!("{}", path.display());
+        println!("{}", shared::local_path(&cli.dir).unwrap_or(path).display());
         return Ok(());
     }
     match cli.command {
-        Cmd::Init { undo: true } => return init::undo(&cli.dir),
+        Cmd::Init { undo: true, .. } => return init::undo(&cli.dir),
+        // Before anything is opened: the per-user database stays as it is.
+        Cmd::Init { repo: true, .. } => return init::repo(&cli.dir, &path),
         Cmd::Mcp => return mcp::serve(path),
+        Cmd::Gps(Gps::Record) => {
+            println!("{}", gps::record(&path, &cli.dir, &text("-".into())?)?);
+            return Ok(());
+        }
+        Cmd::Gps(Gps::Import) => {
+            let mut store = shared::open(&path, &cli.dir)?;
+            println!("{}", gps::import(&mut store, &cli.dir)?.text());
+            return Ok(());
+        }
+        Cmd::Hook { event } => {
+            print!("{}", hook::run(&path, event, std::io::stdin())?);
+            return Ok(());
+        }
         _ => {}
     }
-    let mut store = Store::open(&path)?;
+    // Only the per-user database holds more than one project.
+    let mut store = if let Cmd::Recall { all: true, .. } = cli.command {
+        Store::open(&path)?
+    } else {
+        shared::open(&path, &cli.dir)?
+    };
     match cli.command {
         Cmd::Record(record) => {
             let project = Project::find(&cli.dir)?.register(&mut store)?;
@@ -229,7 +277,7 @@ fn main() -> Result<()> {
                 commit: project::head(&cli.dir),
                 ..Context::default()
             };
-            let event = record.into_event(&mut ctx)?;
+            let event = record.into_event(&store, &mut ctx)?;
             let checkout = Checkout::new(&cli.dir);
             for path in &mut ctx.paths {
                 *path = checkout.normalize(path);
@@ -284,29 +332,46 @@ fn main() -> Result<()> {
         }
         Cmd::Rebuild => println!("Rebuilt from {} events", store.rebuild()?),
         Cmd::Purge { id, yes } => {
+            let id = store.resolve(&id)?;
             ensure!(
                 yes,
-                "this can't be undone. Add --yes to remove the text of #{id}"
+                "this can't be undone. Add --yes to remove the text of #{}",
+                store.name(id)?
             );
             println!("Removed the text of {} events", store.purge(id)?);
+            for backup in store.remove_backups()? {
+                println!(
+                    "Deleted {}, the copy from before a schema upgrade, which can hold the text",
+                    backup.display()
+                );
+            }
+            if shared::local_path(&cli.dir).is_some() {
+                println!(
+                    "Commit .work/aidb/aidb.db to share this. The git history still holds the \
+                     text if it was committed before, here and in every clone"
+                );
+            }
         }
         Cmd::Init { .. } => {
             init::init(&cli.dir)?;
             let (_, added) = project::sync(&mut store, &cli.dir)?;
             println!("Added {added} commits to the history");
         }
-        Cmd::Hook { event } => print!("{}", hook::run(&mut store, event, std::io::stdin())?),
-        Cmd::Path | Cmd::Mcp => unreachable!("handled above"),
+        Cmd::Merge { .. } | Cmd::Path | Cmd::Mcp | Cmd::Gps(_) | Cmd::Hook { .. } => {
+            unreachable!("handled above")
+        }
     }
     Ok(())
 }
 
 impl Record {
-    fn into_event(self, ctx: &mut Context) -> Result<Event> {
-        let correction = |target, change, reason| Event::Correction {
-            target,
-            change,
-            reason,
+    fn into_event(self, store: &Store, ctx: &mut Context) -> Result<Event> {
+        let correction = |target: Id, change, reason| -> Result<Event> {
+            Ok(Event::Correction {
+                target: store.resolve(&target)?,
+                change,
+                reason,
+            })
         };
         Ok(match self {
             Self::Decision {
@@ -318,7 +383,7 @@ impl Record {
                 title,
                 reason: text(reason)?,
                 topic: about.apply(ctx),
-                replaces,
+                replaces: replaces.map(|id| store.resolve(&id)).transpose()?,
             },
             Self::Finding(note) => note.into_event(NoteType::Finding, ctx)?,
             Self::Problem(note) => note.into_event(NoteType::Problem, ctx)?,
@@ -333,11 +398,14 @@ impl Record {
             } => {
                 ctx.paths = paths;
                 let body = body.map(text).transpose()?;
-                correction(id, Change::Amend { title, body, topic }, reason)
+                correction(id, Change::Amend { title, body, topic }, reason)?
             }
-            Self::Withdraw { id, reason } => correction(id, Change::Withdraw, reason),
-            Self::Replace { id, by, reason } => correction(id, Change::ReplacedBy { by }, reason),
-            Self::Resolve { id, reason } => correction(id, Change::Resolve, reason),
+            Self::Withdraw { id, reason } => correction(id, Change::Withdraw, reason)?,
+            Self::Replace { id, by, reason } => {
+                let by = store.resolve(&by)?;
+                correction(id, Change::ReplacedBy { by }, reason)?
+            }
+            Self::Resolve { id, reason } => correction(id, Change::Resolve, reason)?,
             Self::Summary { summary, session } => {
                 ctx.session = Some(session);
                 Event::SessionSummary {

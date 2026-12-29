@@ -1,0 +1,419 @@
+{
+  "session_id": "2026-12-29__gps-spec-events",
+  "feature_name": "gps-spec-events",
+  "scratch_dir": ".scratch/tests/2026-12-29__gps-spec-events",
+  "created_at": "2026-12-29T09:06:41.974Z",
+  "template_version": 2,
+  "history": [
+    {
+      "at": "2026-12-29T09:06:41.974Z",
+      "event": "session_started",
+      "phase": "grill",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T09:15:47.037Z",
+      "event": "grill_written",
+      "phase": "plan-not-started",
+      "files": [
+        "01-grill/resume.md",
+        "01-grill/spec/shared-database.md",
+        "01-grill/spec/gps-activity.md",
+        "01-grill/spec/command-line.md",
+        "01-grill/spec/overview.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T09:15:47.407Z",
+      "event": "plan_started",
+      "phase": "plan",
+      "files": [
+        "02-plan/plan.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T09:16:26.391Z",
+      "event": "spec_amended",
+      "phase": "plan",
+      "files": [
+        "01-grill/spec/command-line.md"
+      ],
+      "detail": {
+        "capability": "command-line",
+        "replaced": true
+      }
+    },
+    {
+      "at": "2026-12-29T09:24:33.511Z",
+      "event": "spec_amended",
+      "phase": "plan",
+      "files": [
+        "01-grill/spec/shared-database.md"
+      ],
+      "detail": {
+        "capability": "shared-database",
+        "replaced": true
+      }
+    },
+    {
+      "at": "2026-12-29T09:24:33.619Z",
+      "event": "spec_amended",
+      "phase": "plan",
+      "files": [
+        "01-grill/spec/gps-activity.md"
+      ],
+      "detail": {
+        "capability": "gps-activity",
+        "replaced": true
+      }
+    },
+    {
+      "at": "2026-12-29T09:24:33.724Z",
+      "event": "spec_amended",
+      "phase": "plan",
+      "files": [
+        "01-grill/spec/decisions-and-notes.md"
+      ],
+      "detail": {
+        "capability": "decisions-and-notes",
+        "replaced": false
+      }
+    },
+    {
+      "at": "2026-12-29T09:51:40.037Z",
+      "event": "branch_created",
+      "phase": "plan",
+      "detail": {
+        "branch": "feat/gps-spec-events",
+        "base": "main"
+      }
+    },
+    {
+      "at": "2026-12-29T09:51:40.068Z",
+      "event": "plan_written",
+      "phase": "ship",
+      "files": [
+        "02-plan/plan.md",
+        "02-plan/tickets/01-string-ids.md",
+        "02-plan/tickets/02-repo-database.md",
+        "02-plan/tickets/03-git-changes-and-purge.md",
+        "02-plan/tickets/04-init-repo.md",
+        "02-plan/tickets/05-merge-driver.md",
+        "02-plan/tickets/06-gps-record.md",
+        "02-plan/tickets/07-gps-import.md"
+      ],
+      "detail": {
+        "tickets": 7
+      }
+    },
+    {
+      "at": "2026-12-29T09:51:40.752Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/01-string-ids.md",
+        "03-implement/01-string-ids/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-string-ids"
+      }
+    },
+    {
+      "at": "2026-12-29T09:59:41.622Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/01-string-ids/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-string-ids",
+        "commit": "39c4b8d"
+      }
+    },
+    {
+      "at": "2026-12-29T09:59:42.111Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-repo-database.md",
+        "03-implement/02-repo-database/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-repo-database"
+      }
+    },
+    {
+      "at": "2026-12-29T10:14:17.167Z",
+      "event": "spec_amended",
+      "phase": "ship",
+      "files": [
+        "01-grill/spec/shared-database.md"
+      ],
+      "detail": {
+        "capability": "shared-database",
+        "replaced": true
+      }
+    },
+    {
+      "at": "2026-12-29T10:20:49.622Z",
+      "event": "ticket_blocked",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-repo-database/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-repo-database",
+        "reason": "Rewriting local paths inside free text corrupts ordinary paths and URLs; the user must decide how texts are treated"
+      }
+    },
+    {
+      "at": "2026-12-29T10:23:54.548Z",
+      "event": "spec_amended",
+      "phase": "ship",
+      "files": [
+        "01-grill/spec/shared-database.md"
+      ],
+      "detail": {
+        "capability": "shared-database",
+        "replaced": true
+      }
+    },
+    {
+      "at": "2026-12-29T10:23:54.662Z",
+      "event": "ticket_resumed",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-repo-database/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-repo-database"
+      }
+    },
+    {
+      "at": "2026-12-29T10:29:53.753Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-repo-database/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-repo-database",
+        "commit": "f55cab8"
+      }
+    },
+    {
+      "at": "2026-12-29T10:29:54.272Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-git-changes-and-purge.md",
+        "03-implement/03-git-changes-and-purge/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-git-changes-and-purge"
+      }
+    },
+    {
+      "at": "2026-12-29T10:58:31.760Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/03-git-changes-and-purge/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-git-changes-and-purge",
+        "commit": "ef27bea"
+      }
+    },
+    {
+      "at": "2026-12-29T10:58:34.083Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/04-init-repo.md",
+        "03-implement/04-init-repo/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-init-repo"
+      }
+    },
+    {
+      "at": "2026-12-29T11:09:57.851Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/04-init-repo/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-init-repo",
+        "commit": "f7baf3b"
+      }
+    },
+    {
+      "at": "2026-12-29T11:09:58.325Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/05-merge-driver.md",
+        "03-implement/05-merge-driver/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-merge-driver"
+      }
+    },
+    {
+      "at": "2026-12-29T11:25:56.643Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/05-merge-driver/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-merge-driver",
+        "commit": "f150df9"
+      }
+    },
+    {
+      "at": "2026-12-29T11:25:57.082Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/06-gps-record.md",
+        "03-implement/06-gps-record/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "06-gps-record"
+      }
+    },
+    {
+      "at": "2026-12-29T11:55:35.076Z",
+      "event": "ticket_blocked",
+      "phase": "ship",
+      "files": [
+        "03-implement/06-gps-record/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "06-gps-record",
+        "reason": "Re-review after the one correction pass still finds 1 P2 and 1 P3 in how a changed design amends the decision; needs a user decision"
+      }
+    },
+    {
+      "at": "2026-12-29T12:25:21.606Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/06-gps-record/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "06-gps-record",
+        "commit": "5ae012d"
+      }
+    },
+    {
+      "at": "2026-12-29T12:25:23.669Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/07-gps-import.md",
+        "03-implement/07-gps-import/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-gps-import"
+      }
+    },
+    {
+      "at": "2026-12-29T12:41:25.229Z",
+      "event": "ticket_blocked",
+      "phase": "ship",
+      "files": [
+        "03-implement/07-gps-import/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-gps-import",
+        "reason": "Re-review after the one correction pass finds 1 P2: mixed backfilled history imports without its design; needs a user decision"
+      }
+    },
+    {
+      "at": "2026-12-29T12:49:13.513Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/07-gps-import/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "07-gps-import",
+        "commit": "826bcaa"
+      }
+    },
+    {
+      "at": "2026-12-29T12:49:19.104Z",
+      "event": "changelog_written",
+      "phase": "finish-pending",
+      "detail": {
+        "bump": "major"
+      }
+    },
+    {
+      "at": "2026-12-29T12:49:26.757Z",
+      "event": "pr_opened",
+      "phase": "finish-pending",
+      "detail": {
+        "url": "https://github.com/rtonneau/AIDB/pull/2"
+      }
+    },
+    {
+      "at": "2026-12-29T12:49:26.766Z",
+      "event": "spec_merged",
+      "phase": "finish-pending",
+      "detail": {
+        "capabilities": [
+          "command-line",
+          "decisions-and-notes",
+          "gps-activity",
+          "overview",
+          "shared-database"
+        ]
+      }
+    },
+    {
+      "at": "2026-12-29T12:49:19.463Z",
+      "event": "session_finished",
+      "phase": "finished",
+      "files": [
+        "INDEX.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T12:49:26.832Z",
+      "event": "scratch_cleaned",
+      "phase": "finished",
+      "detail": {
+        "policy": "build-artifacts",
+        "removed": [
+          ".scratch/tests/2026-12-29__gps-spec-events/review2/target"
+        ],
+        "freedBytes": 113600126
+      }
+    }
+  ],
+  "start_commit": "fb6a3ed0708f780c15db2b7da0ae4bc4a92310fd",
+  "current_phase": "finished",
+  "git": {
+    "branch": "feat/gps-spec-events",
+    "base_branch": "main",
+    "branch_created_at": "2026-12-29T09:51:40.037Z",
+    "pr_url": "https://github.com/rtonneau/AIDB/pull/2"
+  },
+  "ship_mode": "delegate",
+  "changelog": {
+    "bump": "major",
+    "floor": "major",
+    "reason": null,
+    "bullets": 8,
+    "path": ".work/changelog/2026-12-29__gps-spec-events.md",
+    "written_at": "2026-12-29T12:49:19.097Z"
+  },
+  "finished_at": "2026-12-29T12:49:19.463Z"
+}
