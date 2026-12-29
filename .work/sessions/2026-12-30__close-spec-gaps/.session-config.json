@@ -68,6 +68,30 @@
       "detail": {
         "tickets": 3
       }
+    },
+    {
+      "at": "2026-12-29T23:03:51.318Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/01-database-specs.md",
+        "03-implement/01-database-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-database-specs"
+      }
+    },
+    {
+      "at": "2026-12-29T23:10:47.153Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/01-database-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-database-specs",
+        "commit": "be17431"
+      }
     }
   ],
   "start_commit": "ddcbc2e2d7a9e0b77211b86a4b6c6e834f95fbd0",
@@ -77,5 +101,6 @@
     "base_branch": "main",
     "branch_created_at": "2026-12-29T23:03:50.616Z",
     "pr_url": null
-  }
+  },
+  "ship_mode": "inline"
 }
