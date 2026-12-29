@@ -4,35 +4,76 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use anyhow::{Result, ensure};
+use serde::Serialize;
 
 use crate::event::{Context, Event};
 use crate::paths::{Checkout, Missing, ends_with, touches};
 use crate::recall::{Hit, Scope};
-use crate::store::Store;
+use crate::store::{Related, Store};
+
+/// What recording an event led to.
+#[derive(Debug, Serialize)]
+pub struct Recorded {
+    pub id: i64,
+    /// Some text was marked private or looks like a secret, and was left out.
+    pub hidden: bool,
+    /// Decisions in force that a new one might replace.
+    pub related: Vec<Related>,
+}
+
+impl Recorded {
+    /// The answer in words. `how` says how to mark a decision as replaced; the new
+    /// decision's number follows it.
+    pub fn text(&self, how: &str) -> String {
+        let id = self.id;
+        let mut out = format!("Recorded #{id}");
+        if self.hidden {
+            out.push_str(". Text that was marked private or looks like a secret was left out");
+        }
+        if !self.related.is_empty() {
+            out.push_str("\nRelated decisions still in force:");
+            for r in &self.related {
+                let _ = write!(out, "\n- #{} {}", r.id, r.title);
+            }
+            let _ = write!(out, "\nIf #{id} replaces one of them, {how} {id}");
+        }
+        out
+    }
+}
+
+/// The version of the JSON that commands print. See docs/json.md.
+const SCHEMA_VERSION: u32 = 1;
+
+/// One JSON object with the version first.
+pub fn to_json(data: &impl Serialize) -> Result<String> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Versioned<'a, T> {
+        schema_version: u32,
+        #[serde(flatten)]
+        data: &'a T,
+    }
+    Ok(serde_json::to_string(&Versioned {
+        schema_version: SCHEMA_VERSION,
+        data,
+    })?)
+}
 
 impl Store {
     /// Records an event, and points at decisions that it might replace.
-    ///
-    /// `how` says how to mark one as replaced. The new decision's number follows it.
-    pub fn record(&mut self, ctx: &Context, event: &Event, how: &str) -> Result<String> {
+    pub fn record(&mut self, ctx: &Context, event: &Event) -> Result<Recorded> {
         let id = self.append(ctx, event)?;
-        let mut out = format!("Recorded #{id}");
         let mut clean = event.clone();
         clean.hide_secrets();
-        if clean != *event {
-            out.push_str(". Text that was marked private or looks like a secret was left out");
-        }
-        if let Event::Decision { replaces: None, .. } = event {
-            let related = self.related(id, 3)?;
-            if !related.is_empty() {
-                out.push_str("\nRelated decisions still in force:");
-                for r in &related {
-                    write!(out, "\n- #{} {}", r.id, r.title)?;
-                }
-                write!(out, "\nIf #{id} replaces one of them, {how} {id}")?;
-            }
-        }
-        Ok(out)
+        let related = match event {
+            Event::Decision { replaces: None, .. } => self.related(id, 3)?,
+            _ => Vec::new(),
+        };
+        Ok(Recorded {
+            id,
+            hidden: clean != *event,
+            related,
+        })
     }
 
     /// Finds decisions first, then everything else.

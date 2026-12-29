@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail, ensure};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::Serialize;
 
 use crate::event::{Change, Context, Event};
 use crate::secret;
@@ -21,7 +22,7 @@ pub struct Store {
 }
 
 /// A decision in force that a new one might replace.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Related {
     pub id: i64,
     pub title: String,

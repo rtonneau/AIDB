@@ -570,3 +570,109 @@ fn the_files_of_a_decision_can_be_set_later() {
             .starts_with("Nothing")
     );
 }
+
+#[test]
+fn a_record_lists_related_decisions_in_these_words() {
+    let cli = Cli::new();
+    let decide = |title| {
+        let args = [
+            "record", "decision", title, "--reason", "Why", "--topic", "db",
+        ];
+        cli.run(&args)
+    };
+    decide("Use Postgres");
+    assert_eq!(
+        decide("Use SQLite"),
+        "Recorded #2\nRelated decisions still in force:\n- #1 Use Postgres\n\
+         If #2 replaces one of them, run: aidb record replace <ID> --by 2\n"
+    );
+}
+
+/// Runs with --json and reads the one object that is printed.
+fn json_of(cli: &Cli, args: &[&str]) -> Value {
+    let out = cli.command(cli.repo.path(), args).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+// scenario: command-line/record as JSON
+#[test]
+fn record_prints_json() {
+    let cli = Cli::new();
+    let record = |args: &[&str]| json_of(&cli, &[&["record"], args, &["--json"]].concat());
+    let done = |id| json!({ "schemaVersion": 1, "id": id, "hidden": false, "related": [] });
+    let decide = |title| record(&["decision", title, "--reason", "Why", "--topic", "db"]);
+    assert_eq!(decide("Use Postgres"), done(1));
+    assert_eq!(
+        decide("Use SQLite"),
+        json!({ "schemaVersion": 1, "id": 2, "hidden": false,
+            "related": [{ "id": 1, "title": "Use Postgres" }] })
+    );
+    assert_eq!(record(&["replace", "1", "--by", "2"]), done(3));
+    assert_eq!(record(&["amend", "2", "--body", "Local"]), done(4));
+    assert_eq!(record(&["withdraw", "2", "--reason", "Gone"]), done(5));
+    assert_eq!(record(&["problem", "Slow"]), done(6));
+    assert_eq!(record(&["resolve", "6", "--reason", "Cached"]), done(7));
+    assert_eq!(record(&["finding", "Fast"]), done(8));
+    assert_eq!(record(&["question", "Why?"]), done(9));
+    assert_eq!(record(&["session-start", "--session", "s"]), done(10));
+    assert_eq!(record(&["summary", "Done", "--session", "s"]), done(11));
+    assert_eq!(record(&["session-end", "--session", "s"]), done(12));
+    assert_eq!(
+        record(&["finding", "Key", "--body", "<private>x</private>"])["hidden"],
+        true
+    );
+}
+
+// scenario: command-line/sync as JSON
+#[test]
+fn sync_prints_json() {
+    let cli = Cli::new();
+    cli.git(&["remote", "add", "origin", "git@github.com:o/app.git"]);
+    let synced =
+        |added| json!({ "schemaVersion": 1, "project": "github.com/o/app", "added": added });
+    assert_eq!(json_of(&cli, &["sync", "--json"]), synced(1));
+    assert_eq!(json_of(&cli, &["--json", "sync"]), synced(0));
+}
+
+// scenario: command-line/unsupported command
+#[test]
+fn other_commands_refuse_json_before_doing_anything() {
+    let cli = Cli::new();
+    for args in [
+        &["recall", "x"][..],
+        &["overview"],
+        &["rebuild"],
+        &["purge", "1", "--yes"],
+        &["path"],
+        &["init"],
+        &["init", "--undo"],
+        &["mcp"],
+        &["hook", "remind"],
+    ] {
+        let args = [args, &["--json"]].concat();
+        let out = cli.command(cli.repo.path(), &args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("--json works with record and sync"),
+            "{error}"
+        );
+    }
+    assert!(!cli.home.path().join("new folder").exists());
+    assert!(!cli.repo.path().join(".claude").exists());
+    assert!(!cli.repo.path().join("CLAUDE.md").exists());
+}
+
+// scenario: command-line/failure with JSON
+#[test]
+fn a_failure_with_json_is_text_on_stderr() {
+    let cli = Cli::new();
+    let args = ["record", "resolve", "9", "--reason", "x", "--json"];
+    let out = cli.command(cli.repo.path(), &args).output().unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("there is no decision or note #9"), "{error}");
+}

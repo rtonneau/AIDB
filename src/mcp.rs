@@ -191,7 +191,7 @@ impl Server {
             Kind::SessionSummary => Event::SessionSummary { summary: body },
         };
         let how = "call correct with its number, action replace and by";
-        store.record(&ctx, &event, how)
+        Ok(store.record(&ctx, &event)?.text(how))
     }
 
     fn try_correct(&self, input: CorrectInput) -> Result<String> {
