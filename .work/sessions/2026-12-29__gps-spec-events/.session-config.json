@@ -250,6 +250,30 @@
         "ticket": "04-init-repo",
         "commit": "f7baf3b"
       }
+    },
+    {
+      "at": "2026-12-29T11:09:58.325Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/05-merge-driver.md",
+        "03-implement/05-merge-driver/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-merge-driver"
+      }
+    },
+    {
+      "at": "2026-12-29T11:25:56.643Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/05-merge-driver/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-merge-driver",
+        "commit": "f150df9"
+      }
     }
   ],
   "start_commit": "fb6a3ed0708f780c15db2b7da0ae4bc4a92310fd",
