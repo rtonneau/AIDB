@@ -16,7 +16,7 @@ None
 
 ## Commits
 
-- bc4a927 feat: JSON output for record and sync (ticket 01) EOF_MARK
+- bc4a927 feat: JSON output for record and sync (ticket 01)
 
 ## Time Spent
 
