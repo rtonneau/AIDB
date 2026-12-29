@@ -78,72 +78,56 @@ aidb init --repo
 
 It does what `aidb init` does, and also:
 
-- creates `.work/aidb/aidb.db`, which you commit
-- copies this project's decisions, notes, corrections and session summaries there from your per-user database, which stays as it is
-- imports the [gps sessions](docs/gps.md#import) in `.work/sessions/`: their steps, the approved designs and the names of the changed requirements, which are then in the committed file too
-- adds `.work/aidb/local.db*` and `.work/aidb/aidb.db-journal` to `.gitignore`
-- adds `.work/aidb/aidb.db -text merge=aidb` to `.gitattributes`, and tells git how to [merge the file](#merge-branches)
+- creates `.work/aidb/format`, which marks the project's repo database
+- copies this project's decisions, notes, corrections and session summaries from your per-user database to event files in `.work/aidb/events/`. The per-user database stays as it is
+- imports the [gps sessions](docs/gps.md#import) in `.work/sessions/`: their steps, the approved designs and the names of the changed requirements, which are then in the event files too
+- adds `.work/aidb/local.db*` to `.gitignore`
+- adds `.work/aidb/events/*.jsonl -text -filter` to `.gitattributes`, so that git leaves the files as aidb wrote them
 
-Commit `.gitignore` and `.gitattributes` too.
+Commit `.work/aidb`, `.gitignore` and `.gitattributes`.
 
-From then on every aidb command in that checkout uses the repo database instead of the per-user one, except `recall --all`. `local.db` holds the commits, the session times and the search index, and `aidb path` shows where it is. Ids are eight letters and digits, such as `k3v9qa2m`.
+From then on every aidb command in that checkout uses the repo database instead of the per-user one, except `recall --all`. An event file holds one event per line, as JSON. aidb adds to a file only until it is committed, then starts another. The git-ignored `local.db` reads all the files and answers every query. It also holds the commits, the session times and the search index, and `aidb path` shows where it is. Ids are eight letters and digits, such as `k3v9qa2m`.
 
-It works only in a git repository, and not when git ignores `.work/aidb/aidb.db`. You can run it again: it copies only what is not there yet.
+It works only in a git repository, and not when git ignores the format file or the event files. You can run it again: it copies only what is not there yet.
 
 ### What is published
 
-Everyone who can read the repository can read `aidb.db` once you push it. For each decision, note, correction and summary, it holds:
+Everyone who can read the repository can read the event files once you push them. For each decision, note, correction and summary, they hold:
 
 - the text: titles, reasons, details and topics
 - the time, the session id and the git commit that was checked out
 - the files that it is about, as paths inside the project
 
-It holds no commits or session start and end times, and aidb writes neither your folders nor the project's address into it. Texts are kept exactly as you wrote them, so one can name a folder such as your home folder. aidb says so when you record it, and `init --repo` says how many copied entries do.
+They hold no commits or session start and end times, and aidb writes neither your folders nor the project's address into them. Texts are kept exactly as you wrote them, so one can name a folder such as your home folder. aidb says so when you record it, and `init --repo` says how many copied entries do.
 
-Review what was copied before your first commit. `aidb purge <id> --yes` removes a text from the file, but a commit that already holds it keeps it, here and in every clone. The original of a copied text also stays in your per-user database. To remove it there too, find its number with `aidb recall --all <words>` and run `aidb -C <a folder with no repo database> purge <number> --yes`. An entry that is already purged there is copied as purged, so corrections of it are copied without their text too.
+Review what was copied before your first commit. `aidb purge <id> --yes` removes a text from every event file, but a commit that already holds it keeps it, here and in every clone. The original of a copied text also stays in your per-user database. To remove it there too, find its number with `aidb recall --all <words>` and run `aidb -C <a folder with no repo database> purge <number> --yes`. An entry that is already purged there is copied as purged, so corrections of it are copied without their text too.
 
 ### Merge branches
 
-When two branches each recorded something, `git merge` and `git rebase` keep the events of both. Git runs `aidb merge` for this, so `aidb` must be on the PATH. An event that was purged on one branch is purged in the result, and corrections of it lose their text too.
+Branches only add event files, so `git merge`, `git rebase` and squash merges keep the events of all of them without conflicts, on GitHub too. No clone needs any setup.
 
-Every clone needs the git setting `merge.aidb.driver` for this, because git doesn't share settings. The first aidb command in a clone sets it, if it is not there yet. Run one, such as `aidb overview`, before you merge in a new clone.
+A purge and a compaction change committed files, so they can conflict:
 
-Without the setting, or when `aidb merge` can't read one of the files, git reports a conflict in `.work/aidb/aidb.db` and leaves the file of one side there. Don't commit that file, because the events of the other side are then missing.
+- **Two branches purged different events in one file.** Git reports a conflict in that file. Keep the purged version of each line, the one with `[purged]`, and remove the conflict markers. aidb refuses to read the file until you do, and names the line.
+- **A branch purged an event in a file that was compacted.** Git reports a conflict in the file that was removed, or in the compacted one. Keep the purged text: keep the file that the branch purged (`git add <file>`), or the purged lines of the compacted file. Do not just take the side without the purge, because the text would come back. An event that is then in two files counts once, the purged copy wins, and the next use removes its text from the other files. Commit what that changes.
+- **Two clones compacted.** Git reports a rename conflict. Keep both new files: events count once.
 
-**The merge is not committed yet.** Stop it, set the driver and merge again:
+### Compact
 
-```
-git merge --abort            # or: git rebase --abort
-aidb overview
-git merge <branch>           # or: git rebase <branch>
-```
-
-Stopping also drops what was recorded since the conflict. To keep that during a merge, do the steps below for `HEAD` and again for `MERGE_HEAD`, then `git add .work/aidb/aidb.db` and finish the merge.
-
-**The merge is already committed with one side.** Add the events of each side to the file you have now. Nothing that was recorded since is lost. In the top folder of the repository, do this for `<merge>^1` and again for `<merge>^2`, where `<merge>` is the merge commit:
+The number of event files grows with your commits. If that bothers you, combine them:
 
 ```
-git worktree add --detach ../side <commit>
-aidb merge ../side/.work/aidb/aidb.db .work/aidb/aidb.db ../side/.work/aidb/aidb.db
-git worktree remove ../side
+aidb compact
+git commit -m "chore: compact the aidb event files"
 ```
 
-Then commit `.work/aidb/aidb.db`. After a rebase, do it for two commits: the last one of the branch from before the rebase, which `git reflog` shows, and the one the branch was rebased onto. Doing a side that the file already has changes nothing.
-
-**GitHub shows a conflict.** GitHub doesn't run `aidb merge`, so a pull request shows a conflict in `.work/aidb/aidb.db` when both branches recorded something. Merge the main branch in your clone, on the branch of the pull request, and push:
-
-```
-aidb overview
-git fetch origin
-git merge origin/main
-git push
-```
+`compact` works only on the default branch (the one `origin/HEAD` names, otherwise `main` or `master`) and only when every event file is committed. It writes all events to one file, removes the others and stages the change. You commit it.
 
 ### Leave it
 
-Remove `.work/aidb/aidb.db` from git, delete the `.work/aidb` folder, take the two lines out of `.gitignore` and the one out of `.gitattributes`, and commit. `git config --unset merge.aidb.driver` removes the setting from a clone. aidb then uses your per-user database again. What was recorded since you opted in is not copied back to it, and the git history still holds the committed file.
+Remove `.work/aidb` from git and delete the folder, take the line out of `.gitignore` and the one out of `.gitattributes`, and commit. aidb then uses your per-user database again. What was recorded since you opted in is not copied back to it, and the git history still holds the event files.
 
-`aidb init --undo` only disconnects Claude Code: it leaves `.work/aidb/` in place, so the project keeps using the repo database. It also removes `merge.aidb.driver`, which the next aidb command in the project sets again.
+`aidb init --undo` only disconnects Claude Code: it leaves `.work/aidb/` in place, so the project keeps using the repo database.
 
 ## Keep secrets out
 
@@ -158,7 +142,7 @@ For scripts, `record`, `recall`, `sync` and `overview` accept `--json`. See [JSO
 
 ## Query it from outside
 
-`aidb path` prints where the database is. Set `AIDB_PATH` to keep it elsewhere. Any SQLite client can read these views:
+`aidb path` prints where the database is. Set `AIDB_PATH` to keep it elsewhere. Any SQLite client can read these views (in a repo database, of `local.db`):
 
 | View | One row for each |
 |---|---|
