@@ -5,7 +5,7 @@ Let a repository carry its own memory in git, so that other clones and branches 
 ## ADDED Requirements
 
 ### Requirement: Repo database
-After init --repo the project SHALL keep its authored events in .work/aidb/aidb.db, which git tracks, and local data in a git-ignored file. The tracked file MUST NOT hold the checkout path, the home folder or the project key.
+After init --repo the project SHALL keep its authored events in .work/aidb/aidb.db, which git tracks, and local data in a git-ignored file. What aidb itself writes into the tracked file, such as file paths and the project, MUST NOT hold the checkout path, the home folder or the project key. Texts are kept as written, and recording MUST say when one mentions the checkout path or the home folder.
 
 #### Scenario: opt in
 - WHEN init --repo runs in a project with history in the per-user database
@@ -25,7 +25,7 @@ After init --repo the project SHALL keep its authored events in .work/aidb/aidb.
 
 #### Scenario: nothing local published
 - WHEN history is recorded or copied into a repo database
-- THEN the tracked file holds no checkout path, home folder or project key
+- THEN aidb's own fields hold no checkout path, home folder or project key, and a text that mentions a local path is kept and reported
 
 ### Requirement: Merging
 aidb merge MUST give the union of the events of both sides, and aidb SHALL set it up as git's merge driver for the file on init and on first use in a clone.

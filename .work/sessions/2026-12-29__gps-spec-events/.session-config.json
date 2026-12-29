@@ -131,6 +131,77 @@
         "ticket": "01-string-ids",
         "commit": "39c4b8d"
       }
+    },
+    {
+      "at": "2026-12-29T09:59:42.111Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-repo-database.md",
+        "03-implement/02-repo-database/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-repo-database"
+      }
+    },
+    {
+      "at": "2026-12-29T10:14:17.167Z",
+      "event": "spec_amended",
+      "phase": "ship",
+      "files": [
+        "01-grill/spec/shared-database.md"
+      ],
+      "detail": {
+        "capability": "shared-database",
+        "replaced": true
+      }
+    },
+    {
+      "at": "2026-12-29T10:20:49.622Z",
+      "event": "ticket_blocked",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-repo-database/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-repo-database",
+        "reason": "Rewriting local paths inside free text corrupts ordinary paths and URLs; the user must decide how texts are treated"
+      }
+    },
+    {
+      "at": "2026-12-29T10:23:54.548Z",
+      "event": "spec_amended",
+      "phase": "ship",
+      "files": [
+        "01-grill/spec/shared-database.md"
+      ],
+      "detail": {
+        "capability": "shared-database",
+        "replaced": true
+      }
+    },
+    {
+      "at": "2026-12-29T10:23:54.662Z",
+      "event": "ticket_resumed",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-repo-database/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-repo-database"
+      }
+    },
+    {
+      "at": "2026-12-29T10:29:53.753Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-repo-database/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-repo-database",
+        "commit": "f55cab8"
+      }
     }
   ],
   "start_commit": "fb6a3ed0708f780c15db2b7da0ae4bc4a92310fd",
