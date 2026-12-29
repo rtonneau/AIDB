@@ -77,7 +77,7 @@ Events can't be edited later, so aidb replaces secrets with `[private]` before i
 
 It can't recognize a password in an ordinary sentence. If one gets in anyway, use `aidb purge`.
 
-For scripts, `record`, `recall` and `sync` accept `--json`. See [JSON output](docs/json.md).
+For scripts, `record`, `recall`, `sync` and `overview` accept `--json`. See [JSON output](docs/json.md).
 
 ## Query it from outside
 

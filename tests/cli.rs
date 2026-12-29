@@ -640,8 +640,7 @@ fn sync_prints_json() {
 fn other_commands_refuse_json_before_doing_anything() {
     let cli = Cli::new();
     for args in [
-        &["overview"][..],
-        &["rebuild"],
+        &["rebuild"][..],
         &["purge", "1", "--yes"],
         &["path"],
         &["init"],
@@ -655,7 +654,7 @@ fn other_commands_refuse_json_before_doing_anything() {
         assert!(out.stdout.is_empty(), "{args:?}");
         let error = String::from_utf8(out.stderr).unwrap();
         assert!(
-            error.contains("--json works with record, recall and sync"),
+            error.contains("--json works with record, recall, sync and overview"),
             "{error}"
         );
     }
@@ -777,4 +776,126 @@ fn recall_says_when_the_limit_cut_it_off() {
     cli.run(&["record", "decision", "Pear", "--reason", "Why"]);
     let found = json_of(&cli, &["recall", "a.rs", "pear", "--limit", "2", "--json"]);
     assert_eq!(found["truncated"], true);
+}
+
+/// The day that the last entry was recorded.
+fn json_day(cli: &Cli) -> String {
+    let shown = cli.run(&["overview"]);
+    let (_, days) = shown.split_once(" events, ").unwrap();
+    days[..10].to_owned()
+}
+
+#[test]
+fn a_full_overview_reads_like_this() {
+    let cli = Cli::new();
+    cli.git(&["remote", "add", "origin", "https://github.com/o/app.git"]);
+    for args in [
+        &[
+            "decision",
+            "Use Postgres",
+            "--reason",
+            "Known",
+            "--topic",
+            "db",
+        ][..],
+        &[
+            "decision",
+            "Use SQLite",
+            "--reason",
+            "Local",
+            "--replaces",
+            "1",
+        ],
+        &["problem", "Slow start"],
+        &["summary", "Set up storage", "--session", "s"],
+    ] {
+        cli.run(&[&["record"], args].concat());
+    }
+    let found = json_day(&cli);
+    let shown = cli.run(&["overview"]).replace(&found, "DAY");
+    assert_eq!(
+        shown.replace(&found[..7], "MONTH"),
+        "# github.com/o/app\n3 events, DAY to DAY\nEvents per month: MONTH: 3\n\n\
+         ## Last session\nDAY: Set up storage\n\n\
+         ## Latest\n- DAY note: Slow start\n- DAY decision: Use SQLite\n\
+         - DAY decision: Use Postgres\n\n\
+         ## Decisions in force (1)\n- #2 Use SQLite\n\n\
+         ## No longer in force (1)\n- #1 Use Postgres, replaced by #2 Use SQLite\n\n\
+         ## Open problems and questions (1)\n- #3 Slow start\n"
+    );
+}
+
+// scenario: command-line/overview as JSON
+#[test]
+fn overview_prints_json_with_complete_lists() {
+    let cli = Cli::new();
+    let empty = tempfile::tempdir().unwrap();
+    let out = cli
+        .command(empty.path(), &["overview", "--json"])
+        .output()
+        .unwrap();
+    let none: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        none["events"],
+        json!({ "count": 0, "first": null, "last": null })
+    );
+    for list in [
+        "periods",
+        "latest",
+        "decisionsInForce",
+        "notInForce",
+        "open",
+    ] {
+        assert_eq!(none[list], json!([]), "{list}");
+    }
+    assert_eq!(none["lastSession"], Value::Null);
+
+    cli.run(&["sync"]);
+    let long = "title ".repeat(30).trim().to_owned();
+    let summary = "done ".repeat(100).trim().to_owned();
+    // More of each than the text shows.
+    for n in 0..7 {
+        let title = format!("Old {n} {long}");
+        cli.run(&["record", "decision", &title, "--reason", "Why"]);
+        // After the commit, each decision is followed by its withdrawal.
+        let id = (2 + 2 * n).to_string();
+        cli.run(&["record", "withdraw", &id, "--reason", "Gone"]);
+    }
+    for n in 0..8 {
+        cli.run(&["record", "problem", &format!("Problem {n}")]);
+    }
+    cli.run(&[
+        "record", "decision", &long, "--reason", "Why", "--topic", "db",
+    ]);
+    cli.run(&["record", "summary", &summary, "--session", "s"]);
+
+    let data = json_of(&cli, &["overview", "--json"]);
+    let text = cli.run(&["overview"]);
+    assert_eq!(data["events"]["count"], 17);
+    assert_eq!(data["events"]["last"].as_str().unwrap().len(), 20);
+    assert_eq!(data["periods"][0]["events"], 17);
+    assert_eq!(data["lastSession"]["summary"], summary);
+    assert_eq!(data["latest"].as_array().unwrap().len(), 8);
+    assert_eq!(data["latest"][0]["title"], long);
+    assert_eq!(data["decisionsInForce"][0]["title"], long);
+    assert_eq!(data["decisionsInForce"][0]["topic"], "db");
+    assert_eq!(data["notInForce"][0]["status"], "withdrawn");
+    assert_eq!(data["notInForce"][0]["replacedBy"], Value::Null);
+    assert_eq!(data["open"][0]["noteType"], "problem");
+
+    // The same entries in the same order, with the counts in the headings.
+    for (list, heading) in [
+        ("decisionsInForce", "Decisions in force"),
+        ("notInForce", "No longer in force"),
+        ("open", "Open problems and questions"),
+    ] {
+        let entries = data[list].as_array().unwrap();
+        let (_, section) = text
+            .split_once(&format!("## {heading} ({})\n", entries.len()))
+            .unwrap_or_else(|| panic!("{heading}: {text}"));
+        let lines = section.lines().take_while(|line| line.starts_with("- #"));
+        for (line, entry) in lines.zip(entries) {
+            assert!(line.starts_with(&format!("- #{} ", entry["id"])), "{line}");
+        }
+    }
 }

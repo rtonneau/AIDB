@@ -22,7 +22,7 @@ struct Cli {
     /// The project's folder.
     #[arg(short = 'C', long, global = true, default_value = ".")]
     dir: PathBuf,
-    /// Print one JSON object, for scripts. Only for record, recall and sync.
+    /// Print one JSON object, for scripts. Only for record, recall, sync and overview.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -200,8 +200,12 @@ fn main() -> Result<()> {
     });
     // Before anything is opened or changed.
     ensure!(
-        !cli.json || matches!(cli.command, Cmd::Record(_) | Cmd::Recall { .. } | Cmd::Sync),
-        "--json works with record, recall and sync"
+        !cli.json
+            || matches!(
+                cli.command,
+                Cmd::Record(_) | Cmd::Recall { .. } | Cmd::Sync | Cmd::Overview
+            ),
+        "--json works with record, recall, sync and overview"
     );
     let path = match cli.db {
         Some(path) => path,
@@ -264,7 +268,11 @@ fn main() -> Result<()> {
         }
         Cmd::Overview => {
             let project = Project::find(&cli.dir)?.register(&mut store)?;
-            print!("{}", store.overview(&project)?);
+            if cli.json {
+                println!("{}", to_json(&store.overview_data(&project)?)?);
+            } else {
+                print!("{}", store.overview(&project)?);
+            }
         }
         Cmd::Sync => {
             let (project, added) = project::sync(&mut store, &cli.dir)?;
