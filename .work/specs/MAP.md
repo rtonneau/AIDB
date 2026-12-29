@@ -1,13 +1,13 @@
 # Spec map
 
 Date: 2026-12-29
-Commit: 5ab93f222b914303220cd278566fe30033be083c
+Commit: 966315b2ddd46d586be90e8631566cd6264d26e7
 Direction: none
 
 | Slug | Status | Strength | Purpose | Files | Requirements | Gap | Next |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | event-log | partial | Strong | Keep every project's history as events that are never edited, and derive the current state from them. | src/store.rs, src/event.rs, src/schema.sql, src/main.rs, tests/store.rs, tests/gps.rs | 7 | The per-user database is copied to aidb.db.v<N>.bak before a schema upgrade, a failed copy stops the upgrade, and purge deletes these copies because they can hold the purged text | `/gps start event-log` |
-| gps-activity | partial | Strong | Keep what gps does during spec-driven development with the project's memory. | src/gps.rs, src/specs.rs, docs/gps.md, tests/gps.rs, tests/specs.rs | 8 | When a later design amends the session's decision: only a newer step with a design that differs from the last one gps gave, never over a correction made by hand, never after a purge. Also what import reads: sessions without a history, private text hidden before the file is read, files that a link puts outside .work/sessions/ refused | `/gps start gps-activity` |
+| gps-activity | partial | Strong | Keep what gps does during spec-driven development with the project's memory. | src/gps.rs, src/specs.rs, docs/gps.md, tests/gps.rs, tests/specs.rs | 8 | When a later design amends the session's decision: only a newer step with a design that differs from the last one gps gave, so a correction made by hand stays when the same design is sent again, and never after a purge. Also what import reads: sessions without a history, private text hidden before the file is read, files that a link puts outside .work/sessions/ refused | `/gps start gps-activity` |
 | shared-database | partial | Strong | Let a repository carry its own memory in git, so that other clones and branches share it. | src/shared.rs, src/local.sql, tests/shared.rs | 6 | Recovery and purge in a repo database: a write or purge that stops halfway is finished on the next use, recording is refused when the event files changed in the meantime, commits can't be purged, and the user is told that git history can still hold purged text. Also a session id that holds a local folder is refused, and files outside the project are left out | `/gps start shared-database` |
 | command-line | specced | Strong | Record, search and maintain the memory from a terminal. | src/main.rs, src/report.rs, docs/json.md, tests/cli.rs | 4 |  |  |
 | file-links | specced | Strong | Find what was decided about a file or folder, also after git renames it. | src/paths.rs, src/report.rs, tests/cli.rs | 3 |  |  |
