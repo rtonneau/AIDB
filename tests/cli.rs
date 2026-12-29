@@ -132,6 +132,7 @@ impl Cli {
     }
 }
 
+// scenario: decisions-and-notes/record a decision
 #[test]
 fn record_replace_and_recall() {
     let cli = Cli::new();
@@ -146,6 +147,11 @@ fn record_replace_and_recall() {
         "storage",
     ];
     assert_eq!(cli.run(&args), "Recorded #1\n");
+    let overview = cli.run(&["overview"]);
+    assert!(
+        overview.contains("## Decisions in force (1)\n- #1 storage: Use Postgres"),
+        "{overview}"
+    );
     let args = [
         "record",
         "decision",
@@ -603,6 +609,7 @@ fn a_decision_follows_files_that_git_moved() {
     );
 }
 
+// scenario: decisions-and-notes/amend
 #[test]
 fn the_files_of_a_decision_can_be_set_later() {
     let cli = Cli::new();
@@ -630,6 +637,7 @@ fn the_files_of_a_decision_can_be_set_later() {
     );
 }
 
+// scenario: decisions-and-notes/related decisions
 #[test]
 fn a_record_lists_related_decisions_in_these_words() {
     let cli = Cli::new();
@@ -645,6 +653,14 @@ fn a_record_lists_related_decisions_in_these_words() {
         "Recorded #2\nRelated decisions still in force:\n- #1 Use Postgres\n\
          If #2 replaces one of them, run: aidb record replace <ID> --by 2\n"
     );
+    decide("Use files");
+    decide("Use a server");
+    assert_eq!(decide("Use the cloud").matches("\n- #").count(), 3);
+    // Without a topic, the words of the title tell.
+    let other = |title| cli.run(&["record", "decision", title, "--reason", "Why"]);
+    let answer = other("Postgres keeps the queue");
+    assert!(answer.contains("\n- #1 Use Postgres\n"), "{answer}");
+    assert_eq!(other("Dark theme"), "Recorded #7\n");
 }
 
 /// Runs with --json and reads the one object that is printed.
@@ -987,5 +1003,21 @@ fn overview_prints_json_with_complete_lists() {
             let id = entry["id"].as_str().unwrap();
             assert!(line.starts_with(&format!("- #{id} ")), "{line}");
         }
+    }
+}
+
+// scenario: event-log/two writers
+#[test]
+fn processes_can_write_at_the_same_time() {
+    let cli = Cli::new();
+    std::thread::scope(|s| {
+        for process in 0..6 {
+            let cli = &cli;
+            s.spawn(move || cli.run(&["record", "finding", &format!("From {process}")]));
+        }
+    });
+    let found = cli.run(&["recall", "from", "--limit", "10"]);
+    for process in 0..6 {
+        assert!(found.contains(&format!("From {process}")), "{found}");
     }
 }

@@ -753,6 +753,7 @@ fn a_purged_version_does_not_come_back_while_another_one_is_in_force() {
     }
 }
 
+// scenario: decisions-and-notes/text from a spec
 #[test]
 fn what_comes_from_a_spec_can_not_be_corrected_by_hand() {
     let repo = Repo::new();

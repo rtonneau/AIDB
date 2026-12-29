@@ -1331,6 +1331,8 @@ fn state(db: &Path) -> Vec<String> {
     )
 }
 
+// scenario: event-log/upgrade
+// scenario: event-log/purge after an upgrade
 #[test]
 fn a_database_of_version_0_3_is_copied_before_it_is_upgraded_and_purge_deletes_the_copy() {
     let repo = Repo::new(false);
@@ -1357,6 +1359,29 @@ fn a_database_of_version_0_3_is_copied_before_it_is_upgraded_and_purge_deletes_t
     assert!(!repo.run(&["purge", "1", "--yes"]).contains("Deleted"));
 }
 
+// scenario: event-log/copy fails
+#[test]
+fn a_database_that_can_not_be_copied_is_not_upgraded() {
+    let repo = Repo::new(false);
+    let db = repo.per_user();
+    from_version_0_3(&db, "github.com/some-owner/some-app");
+    let before = state(&db);
+    // A folder where the copy belongs can't be replaced.
+    let backup = db.with_file_name("aidb.db.v2.bak");
+    std::fs::create_dir(&backup).unwrap();
+    let (ok, _, error) = repo.try_run(&["overview"], "");
+    assert!(!ok && error.contains("so it is not upgraded"), "{error}");
+    let version: i64 = Connection::open(&db)
+        .unwrap()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    assert_eq!(state(&db), before);
+    std::fs::remove_dir(&backup).unwrap();
+    repo.run(&["overview"]);
+    assert!(backup.is_file());
+}
+
 #[test]
 fn opting_in_reads_a_database_of_version_0_3_without_changing_it() {
     let repo = Repo::new(false);
@@ -1365,4 +1390,26 @@ fn opting_in_reads_a_database_of_version_0_3_without_changing_it() {
     let shown = repo.run(&["init", "--repo"]);
     assert!(shown.contains("decisions: 1,"), "{shown}");
     assert_eq!(std::fs::read(repo.per_user()).unwrap(), before);
+}
+
+// scenario: decisions-and-notes/gps step
+#[test]
+fn a_step_can_not_be_corrected_by_hand() {
+    let repo = Repo::new(false);
+    repo.send(&ticket_done());
+    let found = repo.json(&["recall", "telemetry"]);
+    let id = found["others"][0]["id"].as_str().unwrap();
+    for args in [
+        &["amend", id, "--title", "X"][..],
+        &["withdraw", id, "--reason", "X"],
+        &["resolve", id, "--reason", "X"],
+    ] {
+        let (ok, _, error) = repo.try_run(&[&["record"], args].concat(), "");
+        assert!(!ok, "{args:?}");
+        assert!(
+            error.contains("neither a decision nor a note") || error.contains("only a problem"),
+            "{error}"
+        );
+    }
+    assert_eq!(repo.json(&["recall", "telemetry"]), found);
 }

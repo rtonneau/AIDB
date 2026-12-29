@@ -67,6 +67,12 @@ impl Db {
         all
     }
 
+    fn events(&self) -> i64 {
+        self.outside()
+            .query_row("SELECT count(*) FROM event", [], |r| r.get(0))
+            .unwrap()
+    }
+
     fn status(&self, id: i64) -> String {
         self.outside()
             .query_row("SELECT status FROM history WHERE id = ?1", [id], |r| {
@@ -76,6 +82,7 @@ impl Db {
     }
 }
 
+// scenario: event-log/direct change refused
 #[test]
 fn the_database_refuses_to_edit_or_delete_events() {
     let mut db = db();
@@ -160,6 +167,7 @@ fn replacing_needs_a_decision_of_this_project_that_is_not_replaced_yet() {
     assert_eq!(events, 2, "a refused event leaves nothing behind");
 }
 
+// scenario: decisions-and-notes/replaced by a recorded decision
 #[test]
 fn a_replacement_can_be_recorded_later() {
     let mut db = db();
@@ -177,6 +185,16 @@ fn a_replacement_can_be_recorded_later() {
         reason: String::new(),
     };
     assert!(db.store.append(&ctx("p"), &replace(old, old)).is_err());
+    let elsewhere = db
+        .store
+        .append(&ctx("other"), &decision("Use files", None))
+        .unwrap();
+    assert!(
+        db.store
+            .append(&ctx("p"), &replace(old, elsewhere))
+            .is_err()
+    );
+    assert_eq!(db.status(old), "in force");
     db.store.append(&ctx("p"), &replace(old, new)).unwrap();
     assert_eq!(db.status(old), "replaced");
     assert!(
@@ -185,6 +203,8 @@ fn a_replacement_can_be_recorded_later() {
     );
 }
 
+// scenario: decisions-and-notes/amend
+// scenario: decisions-and-notes/withdraw
 #[test]
 fn corrections_change_the_state_and_the_search() {
     let mut db = db();
@@ -205,9 +225,12 @@ fn corrections_change_the_state_and_the_search() {
     let find = |db: &Db, q: &str| db.store.recall(Some("p"), q, Scope::Decisions, 5).unwrap();
     assert_eq!(find(&db, "postgres")[0].title, "Use Postgres");
     assert_eq!(find(&db, "postgres")[0].body, "because of Use Postgers");
+    assert_eq!(find(&db, "postgres")[0].topic.as_deref(), Some("storage"));
 
     db.store.append(&ctx("p"), &withdraw(id)).unwrap();
     assert_eq!(db.status(id), "withdrawn");
+    let why = find(&db, "postgres")[0].status_note.clone();
+    assert_eq!(why.as_deref(), Some("no longer needed"));
     assert!(
         !db.store
             .overview("p")
@@ -243,6 +266,7 @@ fn questions_stay_open_until_resolved() {
     assert!(db.store.append(&ctx("p"), &resolve(decision)).is_err());
 }
 
+// scenario: event-log/rebuild
 #[test]
 fn rebuild_gives_exactly_the_same_state() {
     let mut db = db();
@@ -303,14 +327,20 @@ fn a_new_remote_does_not_split_the_history() {
     assert_eq!(projects, ["github.com/o/app"]);
 }
 
+// scenario: event-log/purge an event
+// scenario: event-log/unknown event
 #[test]
 fn a_purged_secret_is_nowhere_in_the_files() {
     const SECRET: &str = "hunter2correcthorse";
     let mut db = db();
     let old = db.store.append(&ctx("p"), &decision("Old", None)).unwrap();
+    let about = Context {
+        paths: vec!["src/key.rs".into()],
+        ..ctx("p")
+    };
     let id = db
         .store
-        .append(&ctx("p"), &decision(&format!("Key is {SECRET}"), Some(old)))
+        .append(&about, &decision(&format!("Key is {SECRET}"), Some(old)))
         .unwrap();
     let amend = Event::Correction {
         target: id,
@@ -339,7 +369,17 @@ fn a_purged_secret_is_nowhere_in_the_files() {
         "purging keeps how events relate"
     );
     assert!(db.outside().execute("DELETE FROM event", []).is_err());
-    assert!(db.store.purge(9999).is_err());
+    let shown: (String, String) = db
+        .outside()
+        .query_row("SELECT title, paths FROM entry WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(shown, ("[purged]".into(), "[]".into()));
+    let before = db.state();
+    let error = db.store.purge(9999).unwrap_err().to_string();
+    assert!(error.contains("there is no event #9999"), "{error}");
+    assert_eq!(db.state(), before);
 }
 
 #[test]
@@ -490,13 +530,15 @@ fn the_overview_fits_and_counts_what_it_leaves_out() {
     }
 }
 
+// scenario: event-log/newer database
 #[test]
 fn a_database_from_a_newer_version_is_left_alone() {
     let db = db();
     db.outside()
         .pragma_update(None, "user_version", 99)
         .unwrap();
-    assert!(Store::open(&db.dir.path().join("aidb.db")).is_err());
+    let error = Store::open(&db.dir.path().join("aidb.db")).err().unwrap();
+    assert!(error.to_string().contains("needs a newer aidb"), "{error}");
 }
 
 #[test]
@@ -550,4 +592,197 @@ fn a_database_from_version_1_is_upgraded() {
     assert!(store.overview("p").unwrap().contains("Kept"));
     let now = Timestamp::now() + SignedDuration::from_hours(1);
     assert!(store.reminder_due("p", "s", Occasion::Prompt, now).unwrap());
+}
+
+// scenario: event-log/atomic append
+#[test]
+fn an_event_whose_state_can_not_be_saved_is_not_logged() {
+    let mut db = db();
+    let outside = db.outside();
+    outside
+        .execute_batch(
+            "CREATE TRIGGER stop BEFORE INSERT ON entry BEGIN SELECT RAISE(ABORT, 'stopped'); END;",
+        )
+        .unwrap();
+    let event = decision("Use SQLite", None);
+    let error = db.store.append(&ctx("p"), &event).unwrap_err();
+    assert!(format!("{error:#}").contains("stopped"), "{error:#}");
+    assert_eq!(db.events(), 0);
+    outside.execute_batch("DROP TRIGGER stop").unwrap();
+    db.store.append(&ctx("p"), &event).unwrap();
+    assert_eq!(db.events(), 1);
+}
+
+// scenario: event-log/invalid event refused
+// scenario: decisions-and-notes/empty amendment
+#[test]
+fn an_event_that_lacks_what_it_needs_is_refused_and_named() {
+    let mut db = db();
+    let id = db
+        .store
+        .append(&ctx("p"), &decision("Use SQLite", None))
+        .unwrap();
+    let before = db.state();
+    let decide = |title: &str, reason: &str| Event::Decision {
+        title: title.into(),
+        reason: reason.into(),
+        topic: None,
+        replaces: None,
+    };
+    let note = Event::Note {
+        note_type: NoteType::Finding,
+        title: " ".into(),
+        body: "Text".into(),
+        topic: None,
+    };
+    let amend = |title: Option<&str>| Event::Correction {
+        target: id,
+        change: Change::Amend {
+            title: title.map(str::to_owned),
+            body: None,
+            topic: None,
+        },
+        reason: "Why".into(),
+    };
+    for (event, want) in [
+        (decide(" ", "Why"), "a decision needs a title"),
+        (decide("Title", ""), "a decision needs a reason"),
+        (note, "a note needs a title"),
+        (Event::SessionStarted, "needs a session id"),
+        (amend(None), "the correction changes nothing"),
+        (amend(Some(" ")), "the corrected title is empty"),
+    ] {
+        let error = db.store.append(&ctx("p"), &event).unwrap_err().to_string();
+        assert!(error.contains(want), "{error}");
+    }
+    let late = Context {
+        at: Some("yesterday".into()),
+        ..ctx("p")
+    };
+    let error = db.store.append(&late, &decide("Title", "Why")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("\"yesterday\" is not a valid time"),
+        "{error}"
+    );
+    assert_eq!(db.events(), 1);
+    assert_eq!(db.state(), before);
+}
+
+// scenario: event-log/database in use
+#[test]
+fn a_purge_says_when_another_program_keeps_a_copy_of_the_text() {
+    let mut db = db();
+    let id = db
+        .store
+        .append(&ctx("p"), &decision("hunter2correcthorse", None))
+        .unwrap();
+    let reader = db.outside();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM event;")
+        .unwrap();
+    let error = db.store.purge(id).unwrap_err().to_string();
+    assert!(error.contains("a copy may remain on disk"), "{error}");
+    assert!(error.contains("run the purge again"), "{error}");
+    drop(reader);
+    db.store.purge(id).unwrap();
+    for file in std::fs::read_dir(db.dir.path()).unwrap() {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("hunter2"));
+    }
+}
+
+// scenario: decisions-and-notes/note status
+// scenario: decisions-and-notes/resolve
+#[test]
+fn a_finding_is_noted_and_only_a_problem_or_a_question_is_open_and_resolved() {
+    let mut db = db();
+    for (note_type, status) in [
+        (NoteType::Finding, "noted"),
+        (NoteType::Problem, "open"),
+        (NoteType::Question, "open"),
+    ] {
+        let note = Event::Note {
+            note_type,
+            title: "Slow start".into(),
+            body: String::new(),
+            topic: None,
+        };
+        let id = db.store.append(&ctx("p"), &note).unwrap();
+        assert_eq!(db.status(id), status);
+        let resolve = Event::Correction {
+            target: id,
+            change: Change::Resolve,
+            reason: "Cached".into(),
+        };
+        let done = db.store.append(&ctx("p"), &resolve);
+        if status == "open" {
+            done.unwrap();
+            assert_eq!(db.status(id), "resolved");
+        } else {
+            let error = done.unwrap_err().to_string();
+            assert!(error.contains("only a problem or a question"), "{error}");
+            assert_eq!(db.status(id), status);
+        }
+    }
+}
+
+// scenario: decisions-and-notes/wrong target
+#[test]
+fn a_correction_needs_a_decision_or_note_of_the_same_project() {
+    let mut db = db();
+    let elsewhere = db
+        .store
+        .append(&ctx("other"), &decision("Use files", None))
+        .unwrap();
+    let commit = Commit {
+        sha: "a".into(),
+        at: "2026-01-02T23:30:00Z".into(),
+        title: "Fix it".into(),
+    };
+    db.store.append_commits("p", &[commit]).unwrap();
+    let commit = elsewhere + 1;
+    let before = db.state();
+    for (target, want) in [
+        (99, "there is no decision or note #99"),
+        (elsewhere, "belongs to other"),
+        (commit, "neither a decision nor a note"),
+    ] {
+        let error = db.store.append(&ctx("p"), &withdraw(target)).unwrap_err();
+        assert!(error.to_string().contains(want), "{error}");
+    }
+    assert_eq!(db.state(), before);
+}
+
+// scenario: decisions-and-notes/last summary counts
+// scenario: decisions-and-notes/end without summary
+// scenario: decisions-and-notes/resumed session
+#[test]
+fn a_session_keeps_its_last_summary_and_can_go_on_after_its_end() {
+    let mut db = db();
+    let session = Context {
+        session: Some("s1".into()),
+        ..ctx("p")
+    };
+    let mut add = |event: Event| {
+        db.store.append(&session, &event).unwrap();
+        db.outside()
+            .query_row("SELECT summary, ended_at FROM session", [], |r| {
+                Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.is_some()))
+            })
+            .unwrap()
+    };
+    let summary = |text: &str| Event::SessionSummary {
+        summary: text.into(),
+    };
+    let end = || Event::SessionEnded {
+        summary: String::new(),
+    };
+    let last = || Some("Then this".to_owned());
+    assert_eq!(add(Event::SessionStarted), (None, false));
+    add(summary("First this"));
+    assert_eq!(add(summary("Then this")), (last(), false));
+    assert_eq!(add(end()), (last(), true));
+    assert_eq!(add(Event::SessionStarted), (last(), false));
 }
