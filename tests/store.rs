@@ -542,7 +542,7 @@ fn a_database_from_version_1_is_upgraded() {
     let outside = old.outside();
     outside
         .execute_batch(
-            "DROP TABLE reminder; DROP INDEX event_derived;
+            "DROP VIEW requirements; DROP VIEW specs; DROP TABLE reminder; DROP INDEX event_derived;
              ALTER TABLE event DROP COLUMN derived_id; PRAGMA user_version = 1;",
         )
         .unwrap();

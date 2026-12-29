@@ -83,11 +83,12 @@ pub struct Recalled {
     pub project: Option<String>,
     pub decisions: Vec<Entry>,
     pub others: Vec<Entry>,
-    /// Either list had more matches than the limit.
+    pub requirements: Vec<Entry>,
+    /// One of the lists had more matches than the limit.
     pub truncated: bool,
 }
 
-/// One decision, note, commit or gps step.
+/// One decision, note, commit, gps step, or version of a requirement or capability.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
@@ -143,13 +144,14 @@ impl Store {
         })
     }
 
-    /// Finds decisions first, then everything else.
+    /// Finds decisions first, then everything else, and what the living specs say last.
     pub fn recall_text(&self, ask: &Ask) -> Result<String> {
         let path = ask.path.map(|path| ask.checkout.normalize(path));
         let mut out = String::new();
         for (heading, scope, max_body) in [
             ("Decisions", Scope::Decisions, 600),
             ("Other", Scope::Others, 200),
+            ("Requirements", Scope::Requirements, 600),
         ] {
             let Found { hits, moved, .. } = self.find(ask, path.as_deref(), scope)?;
             if hits.is_empty() {
@@ -191,10 +193,12 @@ impl Store {
         };
         let decisions = list(Scope::Decisions)?;
         let others = list(Scope::Others)?;
+        let requirements = list(Scope::Requirements)?;
         Ok(Recalled {
             project: ask.project.map(str::to_owned),
             decisions,
             others,
+            requirements,
             truncated,
         })
     }

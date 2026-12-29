@@ -10,7 +10,7 @@ use aidb::paths::Checkout;
 use aidb::project::{self, Project};
 use aidb::report::{Ask, to_json};
 use aidb::store::{Id, Store, default_path};
-use aidb::{gps, hook, init, mcp, shared};
+use aidb::{gps, hook, init, mcp, shared, specs};
 
 /// Local project memory: history and decisions in one SQLite database.
 #[derive(Parser)]
@@ -23,7 +23,7 @@ struct Cli {
     /// The project's folder.
     #[arg(short = 'C', long, global = true, default_value = ".")]
     dir: PathBuf,
-    /// Print one JSON object, for scripts. Only for record, recall, sync and overview.
+    /// Print one JSON object, for scripts. Only for record, recall, sync, overview and gps specs.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -94,6 +94,11 @@ enum Gps {
     Record,
     /// Add the steps of the gps sessions in .work/sessions that are not stored yet.
     Import,
+    /// Make the stored requirements equal to the living specs, given as JSON on standard input.
+    /// See docs/gps.md.
+    RecordSpecs,
+    /// Show the stored living specs: the capabilities, or one with its requirements.
+    Specs { capability: Option<String> },
 }
 
 /// What `sync --json` prints.
@@ -222,9 +227,13 @@ fn main() -> Result<()> {
         !cli.json
             || matches!(
                 cli.command,
-                Cmd::Record(_) | Cmd::Recall { .. } | Cmd::Sync | Cmd::Overview
+                Cmd::Record(_)
+                    | Cmd::Recall { .. }
+                    | Cmd::Sync
+                    | Cmd::Overview
+                    | Cmd::Gps(Gps::Specs { .. })
             ),
-        "--json works with record, recall, sync and overview"
+        "--json works with record, recall, sync, overview and gps specs"
     );
     let path = match cli.db {
         Some(path) => path,
@@ -245,6 +254,10 @@ fn main() -> Result<()> {
         }
         Cmd::Gps(Gps::Record) => {
             println!("{}", gps::record(&path, &cli.dir, &text("-".into())?)?);
+            return Ok(());
+        }
+        Cmd::Gps(Gps::RecordSpecs) => {
+            println!("{}", specs::record(&path, &cli.dir, &text("-".into())?)?);
             return Ok(());
         }
         Cmd::Gps(Gps::Import) => {
@@ -315,6 +328,27 @@ fn main() -> Result<()> {
                 println!("{}", to_json(&store.overview_data(&project)?)?);
             } else {
                 print!("{}", store.overview(&project)?);
+            }
+        }
+        Cmd::Gps(Gps::Specs { capability }) => {
+            let project = Project::find(&cli.dir)?.register(&mut store)?;
+            match capability {
+                Some(capability) => {
+                    let shown = store.capability(&project, &capability)?;
+                    if cli.json {
+                        println!("{}", to_json(&shown)?);
+                    } else {
+                        println!("{}", shown.text());
+                    }
+                }
+                None => {
+                    let listed = store.capabilities(&project)?;
+                    if cli.json {
+                        println!("{}", to_json(&listed)?);
+                    } else {
+                        println!("{}", listed.text());
+                    }
+                }
             }
         }
         Cmd::Sync => {

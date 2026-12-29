@@ -1,0 +1,272 @@
+{
+  "session_id": "2026-12-29__specs-in-the-database",
+  "feature_name": "specs in the database",
+  "scratch_dir": ".scratch/tests/2026-12-29__specs-in-the-database",
+  "created_at": "2026-12-29T20:02:38.457Z",
+  "template_version": 2,
+  "history": [
+    {
+      "at": "2026-12-29T20:02:38.457Z",
+      "event": "session_started",
+      "phase": "grill",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T20:12:09.274Z",
+      "event": "auto_started",
+      "phase": "grill",
+      "detail": {
+        "target": "finish",
+        "steps": "write:grill → plan → write:plan → ship → finish"
+      }
+    },
+    {
+      "at": "2026-12-29T20:13:07.290Z",
+      "event": "grill_written",
+      "phase": "plan-not-started",
+      "files": [
+        "01-grill/resume.md",
+        "01-grill/spec/gps-activity.md",
+        "01-grill/spec/overview.md",
+        "01-grill/spec/event-log.md",
+        "01-grill/spec/command-line.md",
+        "01-grill/spec/shared-database.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T20:13:07.419Z",
+      "event": "plan_started",
+      "phase": "plan",
+      "files": [
+        "02-plan/plan.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T20:25:48.765Z",
+      "event": "spec_amended",
+      "phase": "plan",
+      "files": [
+        "01-grill/spec/gps-activity.md"
+      ],
+      "detail": {
+        "capability": "gps-activity",
+        "replaced": true
+      }
+    },
+    {
+      "at": "2026-12-29T20:25:48.878Z",
+      "event": "spec_amended",
+      "phase": "plan",
+      "files": [
+        "01-grill/spec/command-line.md"
+      ],
+      "detail": {
+        "capability": "command-line",
+        "replaced": true
+      }
+    },
+    {
+      "at": "2026-12-29T20:28:58.074Z",
+      "event": "branch_created",
+      "phase": "plan",
+      "detail": {
+        "branch": "feat/specs-in-the-database",
+        "base": "main"
+      }
+    },
+    {
+      "at": "2026-12-29T20:28:58.097Z",
+      "event": "plan_written",
+      "phase": "ship",
+      "files": [
+        "02-plan/plan.md",
+        "02-plan/tickets/01-requirement-versions.md",
+        "02-plan/tickets/02-repo-database.md",
+        "02-plan/tickets/03-spec-links.md",
+        "02-plan/tickets/04-read-specs.md",
+        "02-plan/tickets/05-docs-and-live.md"
+      ],
+      "detail": {
+        "tickets": 5
+      }
+    },
+    {
+      "at": "2026-12-29T20:29:01.951Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/01-requirement-versions.md",
+        "03-implement/01-requirement-versions/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-requirement-versions"
+      }
+    },
+    {
+      "at": "2026-12-29T20:53:39.580Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/01-requirement-versions/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-requirement-versions",
+        "commit": "7b27238"
+      }
+    },
+    {
+      "at": "2026-12-29T20:53:53.587Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-repo-database.md",
+        "03-implement/02-repo-database/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-repo-database"
+      }
+    },
+    {
+      "at": "2026-12-29T21:38:42.269Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-repo-database/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-repo-database",
+        "commit": "f7d9b5e"
+      }
+    },
+    {
+      "at": "2026-12-29T21:38:42.735Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-spec-links.md",
+        "03-implement/03-spec-links/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-spec-links"
+      }
+    },
+    {
+      "at": "2026-12-29T21:49:29.839Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/03-spec-links/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-spec-links",
+        "commit": "777e526"
+      }
+    },
+    {
+      "at": "2026-12-29T21:49:30.321Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/04-read-specs.md",
+        "03-implement/04-read-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-read-specs"
+      }
+    },
+    {
+      "at": "2026-12-29T22:12:55.658Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/04-read-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-read-specs",
+        "commit": "ceefabb"
+      }
+    },
+    {
+      "at": "2026-12-29T22:12:56.123Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/05-docs-and-live.md",
+        "03-implement/05-docs-and-live/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-docs-and-live"
+      }
+    },
+    {
+      "at": "2026-12-29T22:23:36.905Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/05-docs-and-live/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "05-docs-and-live",
+        "commit": "04ff45e"
+      }
+    },
+    {
+      "at": "2026-12-29T22:24:31.487Z",
+      "event": "changelog_written",
+      "phase": "finish-pending",
+      "detail": {
+        "bump": "minor"
+      }
+    },
+    {
+      "at": "2026-12-29T22:34:20.888Z",
+      "event": "pr_opened",
+      "phase": "finish-pending",
+      "detail": {
+        "url": "https://github.com/rtonneau/AIDB/pull/5"
+      }
+    },
+    {
+      "at": "2026-12-29T22:34:20.897Z",
+      "event": "spec_merged",
+      "phase": "finish-pending",
+      "detail": {
+        "capabilities": [
+          "command-line",
+          "event-log",
+          "gps-activity",
+          "overview",
+          "shared-database"
+        ]
+      }
+    },
+    {
+      "at": "2026-12-29T22:34:15.213Z",
+      "event": "session_finished",
+      "phase": "finished",
+      "files": [
+        "INDEX.md"
+      ]
+    }
+  ],
+  "start_commit": "557da56530dbe75fc6ebfbd236986925b9ac4e34",
+  "current_phase": "finished",
+  "git": {
+    "branch": "feat/specs-in-the-database",
+    "base_branch": "main",
+    "branch_created_at": "2026-12-29T20:28:58.074Z",
+    "pr_url": "https://github.com/rtonneau/AIDB/pull/5"
+  },
+  "ship_mode": "delegate",
+  "changelog": {
+    "bump": "minor",
+    "floor": "minor",
+    "reason": null,
+    "bullets": 8,
+    "path": ".work/changelog/2026-12-29__specs-in-the-database.md",
+    "written_at": "2026-12-29T22:24:31.480Z"
+  },
+  "finished_at": "2026-12-29T22:34:15.213Z"
+}

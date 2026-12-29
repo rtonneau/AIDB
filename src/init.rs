@@ -78,6 +78,12 @@ pub fn repo(dir: &Path, per_user: &Path) -> Result<()> {
     if copied.steps > 0 {
         println!("gps steps: {}", copied.steps);
     }
+    if copied.specs > 0 {
+        println!(
+            "Versions of requirements and capabilities: {}",
+            copied.specs
+        );
+    }
     if copied.local_path > 0 {
         println!(
             "Entries that mention a local folder path, which will be published with the event \

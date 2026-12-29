@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::gps::Step;
 use crate::secret;
+use crate::specs::Version;
 
 /// What happened. Stored as JSON in the event log.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,6 +46,10 @@ pub enum Event {
     },
     /// A step that gps took during spec-driven development.
     Activity(Step),
+    /// What a requirement of a living spec says from now on.
+    Requirement(Version),
+    /// The title and purpose of a living spec from now on.
+    Capability(Version),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +112,8 @@ impl Event {
             Self::Correction { .. } => "correction",
             Self::ProjectLinked { .. } => "project_linked",
             Self::Activity(_) => "activity",
+            Self::Requirement(_) => "requirement",
+            Self::Capability(_) => "capability",
         }
     }
 
@@ -147,6 +154,9 @@ impl Event {
             Self::Activity(_) => {
                 ensure!(ctx.session.is_some(), "a gps step needs a session id");
             }
+            Self::Requirement(version) | Self::Capability(version) => {
+                ensure!(version.capability.is_some(), "a spec needs a capability");
+            }
             Self::Correction { .. } | Self::ProjectLinked { .. } => {}
         }
         Ok(())
@@ -175,6 +185,15 @@ impl Event {
                 texts
             }
             Self::Activity(step) => step.texts(),
+            Self::Requirement(version) | Self::Capability(version) => {
+                let Version {
+                    capability,
+                    title,
+                    text,
+                    ..
+                } = version;
+                [title, text].into_iter().chain(capability).collect()
+            }
         }
     }
 
@@ -232,6 +251,11 @@ impl Event {
                 }
             }
             Self::Activity(step) => step.redact(GONE),
+            Self::Requirement(version) | Self::Capability(version) => {
+                version.capability = None;
+                version.title = GONE.into();
+                version.text = GONE.into();
+            }
         }
     }
 }

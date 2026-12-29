@@ -815,6 +815,192 @@ fn a_purged_step_or_design_stays_purged_when_it_is_sent_again() {
     }
 }
 
+/// A step that changes a requirement of each of these capabilities.
+fn changing(mut step: Value, capabilities: &[&str]) -> Value {
+    let spec: Vec<_> = capabilities
+        .iter()
+        .map(|capability| json!({ "capability": capability, "added": ["A requirement"] }))
+        .collect();
+    step["spec"] = json!(spec);
+    step
+}
+
+fn file_of(capability: &str) -> String {
+    format!(".work/specs/{capability}/spec.md")
+}
+
+impl Repo {
+    /// The list of this name in what recall finds about a file or folder: titles and paths.
+    fn about(&self, path: &str, list: &str) -> Vec<(String, Vec<String>)> {
+        let found = self.json(&["recall", "--path", path, "--limit", "50"]);
+        found[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                let paths = entry["paths"].as_array().unwrap();
+                (
+                    entry["title"].as_str().unwrap().to_owned(),
+                    paths
+                        .iter()
+                        .map(|p| p["path"].as_str().unwrap().to_owned())
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// The paths that the stored events of one kind have, which are not those of their entries.
+    fn event_paths(&self, shared: bool, kind: &str) -> Vec<String> {
+        let db = if shared {
+            self.shared("local.db")
+        } else {
+            self.per_user()
+        };
+        column(
+            &Connection::open(db).unwrap(),
+            &format!("SELECT paths FROM event WHERE kind = '{kind}'"),
+        )
+    }
+}
+
+// scenario: gps-activity/lookup by spec file
+#[test]
+fn a_step_is_found_by_the_spec_files_of_its_capabilities() {
+    for shared in [false, true] {
+        let repo = Repo::new(shared);
+        repo.send(&changing(ticket_done(), &["cart", "search"]));
+        let title = format!("gps ticket_done 06-gps-record, session {SESSION}");
+        let step = (title, vec![file_of("cart"), file_of("search")]);
+        for path in [
+            &file_of("cart"),
+            &file_of("search"),
+            ".work/specs/cart",
+            ".work/specs",
+        ] {
+            assert_eq!(
+                repo.about(path, "others"),
+                std::slice::from_ref(&step),
+                "{path}"
+            );
+        }
+        assert_eq!(repo.about(&file_of("other"), "others"), []);
+        assert_eq!(repo.event_paths(shared, "activity"), ["[]"]);
+
+        // Only the name of one folder gives a link, and the step is stored all the same.
+        let odd = changing(
+            step_of("odd"),
+            &["a/b", "a\\b", "..", ".", "good capability"],
+        );
+        repo.send(&odd);
+        let found = repo.about(&file_of("good capability"), "others");
+        assert_eq!(found[0].1, [file_of("good capability")]);
+        assert!(!repo.found("odd").is_empty());
+        repo.send(&changing(step_of("none"), &["a/b"]));
+        repo.send(&step_of("bare"));
+        let found = repo.json(&["recall", "none bare", "--limit", "50"]);
+        let others = found["others"].as_array().unwrap();
+        assert_eq!(others.len(), 2);
+        assert!(others.iter().all(|entry| entry["paths"] == json!([])));
+
+        // As an import finds them.
+        repo.fixture();
+        repo.run(&["gps", "import"]);
+        let found = repo.about(&file_of("command-line"), "others");
+        assert!(
+            found
+                .iter()
+                .any(|(title, _)| title.starts_with("gps grill_written")),
+            "{found:?}"
+        );
+    }
+}
+
+/// A step of a session of this name.
+fn step_of(session: &str) -> Value {
+    step(session, "note", 1)
+}
+
+// scenario: gps-activity/design decision
+#[test]
+fn the_decision_of_a_design_is_about_the_same_spec_files() {
+    for shared in [false, true] {
+        let repo = Repo::new(shared);
+        repo.send(&changing(
+            designed(1, "Standard", "First", "Why"),
+            &["cart", "a/b"],
+        ));
+        let file = file_of("cart");
+        let decision = ("First".to_owned(), vec![file.clone()]);
+        assert_eq!(repo.about(&file, "decisions"), [decision]);
+
+        // An amendment of gps has no paths, so those of the decision stay.
+        let amended = changing(designed(2, "Standard", "Second", "Why"), &["search"]);
+        assert!(repo.send(&amended).contains("Amended decision #"));
+        let decision = ("Second".to_owned(), vec![file.clone()]);
+        assert_eq!(repo.about(&file, "decisions"), [decision]);
+        assert_eq!(repo.about(&file_of("search"), "decisions"), []);
+        assert_eq!(repo.event_paths(shared, "correction"), ["[]"]);
+
+        // A decision that has none does not get them later.
+        let other = |second, title| {
+            let step = designed(second, "Standard", title, "Why");
+            with(step, "session", "other".into())
+        };
+        repo.send(&other(3, "Without"));
+        repo.send(&changing(other(4, "Changed"), &["later"]));
+        assert_eq!(repo.about(&file_of("later"), "decisions"), []);
+        repo.run(&["rebuild"]);
+        assert_eq!(repo.about(&file, "decisions").len(), 1);
+    }
+}
+
+// scenario: gps-activity/many requirements
+#[test]
+fn many_requirements_do_not_push_out_the_steps_about_a_spec_file() {
+    for shared in [false, true] {
+        let repo = Repo::new(shared);
+        let requirements: Vec<_> = (0..7)
+            .map(|n| json!({ "name": format!("Requirement {n}"), "text": "Text" }))
+            .collect();
+        let specs = json!({ "schemaVersion": 1, "specs": [{ "capability": "cart",
+            "title": "Cart", "purpose": "Hold", "requirements": requirements }] });
+        let (ok, _, error) = repo.try_run(&["gps", "record-specs"], &specs.to_string());
+        assert!(ok, "{error}");
+        repo.send(&changing(ticket_done(), &["cart"]));
+
+        let shown = repo.run(&["recall", "--path", &file_of("cart")]);
+        let (other, requirements) = shown.split_once("## Requirements").unwrap();
+        assert!(other.starts_with("## Other"), "{shown}");
+        assert!(other.contains("gps ticket_done 06-gps-record"), "{shown}");
+        assert!(requirements.contains("cart: Requirement"), "{shown}");
+        assert!(requirements.contains("more. Ask with a higher limit"));
+    }
+}
+
+// scenario: gps-activity/steps stored before
+#[test]
+fn a_step_of_a_per_user_database_of_version_0_4_is_linked_by_the_upgrade() {
+    let repo = Repo::new(false);
+    repo.send(&changing(ticket_done(), &["cart"]));
+    let file = file_of("cart");
+    Connection::open(repo.per_user())
+        .unwrap()
+        .execute_batch(
+            "UPDATE entry SET paths = '[]'; DROP VIEW requirements; DROP VIEW specs;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    assert_eq!(repo.about(&file, "others").len(), 1);
+    Connection::open(repo.per_user())
+        .unwrap()
+        .execute_batch("UPDATE entry SET paths = '[]'")
+        .unwrap();
+    assert_eq!(repo.about(&file, "others"), []);
+    repo.run(&["rebuild"]);
+    assert_eq!(repo.about(&file, "others").len(), 1);
+}
+
 /// The files of a finished session of this repository that `import` reads.
 const FIXTURE: [(&str, &str); 3] = [
     (
@@ -1161,7 +1347,7 @@ fn a_database_of_version_0_3_is_copied_before_it_is_upgraded_and_purge_deletes_t
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap()
     };
-    assert_eq!((version(&db), version(&backup)), (3, 2));
+    assert_eq!((version(&db), version(&backup)), (4, 2));
     assert_eq!(state(&backup), before);
     repo.send(&ticket_done());
 
