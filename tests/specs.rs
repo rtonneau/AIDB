@@ -716,6 +716,9 @@ fn two_projects_that_became_one() -> Repo {
 #[test]
 fn two_projects_that_became_one_are_left_with_one_version() {
     let repo = two_projects_that_became_one();
+    // Both capabilities are in force until the next send, and it is listed once.
+    let listed = repo.json(&["gps", "specs"]);
+    assert_eq!(listed["capabilities"].as_array().unwrap().len(), 1);
     let specs = cart(&[("Add", "One")]);
     assert!(repo.send(&specs).contains("0 added, 1 changed, 1 removed"));
     let one: i64 = repo.id_of("One").parse().unwrap();
@@ -979,4 +982,237 @@ fn the_decisions_view_shows_what_is_in_force_and_what_replaced_the_rest() {
             json!(["New", "B", null, 1, "in force", null, null, null]),
         ]
     );
+}
+
+/// What a command that only reads must leave as it is: the events, or the event files.
+fn stored(repo: &Repo, shared: bool) -> Vec<String> {
+    if !shared {
+        return vec![repo.events().to_string()];
+    }
+    let events = repo.checkout.join(".work/aidb/events");
+    let mut files: Vec<_> = std::fs::read_dir(events)
+        .unwrap()
+        .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+        .collect();
+    files.sort();
+    files
+}
+
+// scenario: gps-activity/list of capabilities
+// scenario: gps-activity/one capability
+// scenario: gps-activity/unknown capability
+// scenario: gps-activity/specs as JSON
+#[test]
+fn the_specs_are_listed_and_shown_in_words_and_as_json() {
+    for shared in [false, true] {
+        let repo = Repo::new();
+        if shared {
+            aidb::shared::create(&repo.checkout).unwrap();
+        }
+        assert_eq!(
+            repo.run(&["gps", "specs"]),
+            "No specs are stored for this project\n"
+        );
+        assert_eq!(
+            repo.json(&["gps", "specs"]),
+            json!({ "schemaVersion": 2, "project": PROJECT, "capabilities": [] })
+        );
+
+        let specs = input(&[
+            spec("login", &[]),
+            json!({ "capability": "cart", "title": "The cart",
+                "purpose": "Hold what is bought\nuntil it is paid",
+                "requirements": [
+                    { "name": "Empty", "text": "SHALL empty" },
+                    { "name": "Add", "text": "SHALL add\n\n#### Scenario: one" },
+                    { "name": "Gone", "text": "SHALL go" },
+                ] }),
+        ]);
+        repo.send(&with(specs.clone(), "", "session", SESSION.into()));
+        // What was removed is not in force.
+        let mut later = specs;
+        later["specs"][1]["requirements"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        repo.send(&later);
+        let before = stored(&repo, shared);
+
+        assert_eq!(
+            repo.run(&["gps", "specs"]),
+            "cart: The cart (requirements: 2)\n  Hold what is bought\n\
+             login: A title (requirements: 0)\n  A purpose\n"
+        );
+        assert_eq!(
+            repo.run(&["gps", "specs", "cart"]),
+            format!(
+                "# cart: The cart\n\nHold what is bought\nuntil it is paid\n\n\
+                 ## Add\nSession: {SESSION}\n\nSHALL add\n\n#### Scenario: one\n\n\
+                 ## Empty\nSession: {SESSION}\n\nSHALL empty\n"
+            )
+        );
+        assert_eq!(
+            repo.json(&["gps", "specs"]),
+            json!({ "schemaVersion": 2, "project": PROJECT, "capabilities": [
+                { "capability": "cart", "title": "The cart",
+                    "purpose": "Hold what is bought\nuntil it is paid", "requirements": 2 },
+                { "capability": "login", "title": "A title", "purpose": "A purpose",
+                    "requirements": 0 },
+            ] })
+        );
+        let shown = repo.json(&["gps", "specs", "cart"]);
+        let add = &shown["requirements"][0];
+        assert!(add["id"].is_string(), "{shown}");
+        assert_eq!(add["at"].as_str().unwrap().len(), 20);
+        assert_eq!(
+            shown,
+            json!({ "schemaVersion": 2, "project": PROJECT, "capability": "cart",
+                "title": "The cart", "purpose": "Hold what is bought\nuntil it is paid",
+                "requirements": [
+                    { "id": add["id"], "name": "Add", "at": add["at"], "session": SESSION,
+                        "text": "SHALL add\n\n#### Scenario: one" },
+                    { "id": shown["requirements"][1]["id"], "name": "Empty",
+                        "at": shown["requirements"][1]["at"], "session": SESSION,
+                        "text": "SHALL empty" },
+                ] })
+        );
+        assert_eq!(
+            repo.json(&["gps", "specs", "login"])["requirements"],
+            json!([])
+        );
+
+        for args in [
+            &["gps", "specs", "search"][..],
+            &["gps", "specs", "search", "--json"],
+        ] {
+            let (ok, out, error) = repo.try_run(args, "");
+            assert!(!ok && out.is_empty(), "{args:?}: {out}");
+            assert!(error.contains("no capability \"search\""), "{error}");
+        }
+        assert_eq!(stored(&repo, shared), before);
+    }
+}
+
+// scenario: gps-activity/list of capabilities
+// scenario: gps-activity/one capability
+// scenario: overview/project with specs
+#[test]
+fn a_capability_whose_title_and_purpose_were_purged_keeps_its_requirements() {
+    for shared in [false, true] {
+        let repo = Repo::new();
+        if shared {
+            aidb::shared::create(&repo.checkout).unwrap();
+        }
+        repo.send(&cart(&[("Add", "One"), ("Drop", "Two")]));
+        let line = "Specs in force: capabilities 1, requirements 2. Read them with \
+                    `aidb gps specs`\n";
+        assert!(repo.run(&["overview"]).contains(line));
+        let db = Connection::open(if shared {
+            repo.local()
+        } else {
+            repo.per_user()
+        })
+        .unwrap();
+        let id: String = db
+            .query_row(
+                "SELECT CAST(id AS TEXT) FROM history WHERE kind = 'capability'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        repo.run(&["purge", &id, "--yes"]);
+
+        assert_eq!(
+            repo.run(&["gps", "specs"]),
+            "cart: [purged] (requirements: 2)\n  [purged]\n"
+        );
+        assert_eq!(
+            repo.json(&["gps", "specs"])["capabilities"],
+            json!([{ "capability": "cart", "title": "", "purpose": "", "requirements": 2 }])
+        );
+        assert_eq!(
+            repo.run(&["gps", "specs", "cart"]),
+            "# cart: [purged]\n\n[purged]\n\n## Add\n\nOne\n\n## Drop\n\nTwo\n"
+        );
+        let shown = repo.json(&["gps", "specs", "cart"]);
+        assert_eq!(shown["title"], "");
+        assert_eq!(shown["purpose"], "");
+        assert_eq!(shown["requirements"].as_array().unwrap().len(), 2);
+        assert!(repo.run(&["overview"]).contains(line));
+        assert_eq!(
+            repo.json(&["overview"])["specs"],
+            json!({ "capabilities": 1, "requirements": 2 })
+        );
+    }
+}
+
+#[test]
+fn a_requirement_without_a_session_has_none() {
+    let repo = Repo::new();
+    repo.send(&cart(&[("Add", "One")]));
+    let shown = repo.json(&["gps", "specs", "cart"]);
+    assert_eq!(shown["requirements"][0]["session"], Value::Null);
+    assert!(!repo.run(&["gps", "specs", "cart"]).contains("Session"));
+    // Nothing else is recorded for this project.
+    assert_eq!(
+        repo.run(&["overview"]),
+        format!(
+            "# {PROJECT}\nSpecs in force: capabilities 1, requirements 1. Read them with \
+             `aidb gps specs`\n"
+        )
+    );
+}
+
+// scenario: overview/project with specs
+// scenario: overview/project without specs
+#[test]
+fn the_overview_counts_the_specs_and_lists_none_of_them() {
+    for shared in [false, true] {
+        let repo = Repo::new();
+        if shared {
+            aidb::shared::create(&repo.checkout).unwrap();
+        }
+        repo.run(&["record", "decision", "By hand", "--reason", "Why"]);
+        let before = repo.json(&["overview"]);
+        let text = repo.run(&["overview"]);
+        assert_eq!(before["specs"], Value::Null);
+        assert!(!text.contains("gps specs"), "{text}");
+
+        repo.send(&cart(&[("Add", "One"), ("Drop", "Two")]));
+        let files = stored(&repo, shared);
+        let data = repo.json(&["overview"]);
+        assert_eq!(
+            data["specs"],
+            json!({ "capabilities": 1, "requirements": 2 })
+        );
+        for field in ["events", "periods", "latest", "decisionsInForce", "open"] {
+            assert_eq!(data[field], before[field], "{field}");
+        }
+        let line = "Specs in force: capabilities 1, requirements 2. Read them with \
+                    `aidb gps specs`\n";
+        let now = repo.run(&["overview"]);
+        assert_eq!(now.replace(line, ""), text);
+        assert!(now.contains(line), "{now}");
+        assert_eq!(stored(&repo, shared), files);
+
+        // Withdrawn requirements are not in force.
+        repo.send(&input(&[]));
+        assert_eq!(repo.json(&["overview"])["specs"], Value::Null);
+        assert_eq!(repo.run(&["overview"]), text);
+    }
+}
+
+#[test]
+fn the_overview_stays_within_its_page_with_the_specs_line() {
+    let repo = Repo::new();
+    let long = "long words ".repeat(30);
+    for _ in 0..40 {
+        repo.run(&[
+            "record", "decision", &long, "--reason", "Why", "--topic", &long,
+        ]);
+    }
+    repo.send(&cart(&[("Add", "One")]));
+    let text = repo.run(&["overview"]);
+    assert!(text.chars().count() <= 4_000, "{}", text.chars().count());
+    assert!(text.contains("`aidb gps specs`"), "{text}");
 }

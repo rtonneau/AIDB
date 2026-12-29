@@ -709,6 +709,10 @@ fn other_commands_refuse_json_before_doing_anything() {
         &["init", "--undo"],
         &["mcp"],
         &["hook", "remind"],
+        &["compact"],
+        &["gps", "record"],
+        &["gps", "record-specs"],
+        &["gps", "import"],
     ] {
         let args = [args, &["--json"]].concat();
         let out = cli.command(cli.repo.path(), &args).output().unwrap();
@@ -716,7 +720,7 @@ fn other_commands_refuse_json_before_doing_anything() {
         assert!(out.stdout.is_empty(), "{args:?}");
         let error = String::from_utf8(out.stderr).unwrap();
         assert!(
-            error.contains("--json works with record, recall, sync and overview"),
+            error.contains("--json works with record, recall, sync, overview and gps specs"),
             "{error}"
         );
     }
@@ -810,11 +814,27 @@ fn recall_prints_json() {
     let none = json_of(&cli, &["recall", "zebra", "--json"]);
     assert_eq!(none["decisions"], json!([]));
     assert_eq!(none["others"], json!([]));
+    assert_eq!(none["requirements"], json!([]));
     assert_eq!(none["truncated"], false);
 
     let by_path = json_of(&cli, &["recall", "--path", "src/b.rs", "--json"]);
     assert_eq!(by_path["decisions"][0]["id"], "2");
     assert_eq!(by_path["decisions"][1]["id"], "1");
+
+    let specs = json!({ "schemaVersion": 1, "specs": [{ "capability": "cart",
+        "title": "The cart", "purpose": "Hold fruit", "requirements": [
+            { "name": "Keep", "text": "SHALL keep a kiwi" }] }] });
+    let (ok, _) = cli.run_with(&["gps", "record-specs"], &specs.to_string());
+    assert!(ok);
+    let found = json_of(&cli, &["recall", "kiwi", "--json"]);
+    let requirements = found["requirements"].as_array().unwrap();
+    assert_eq!(requirements.len(), 1);
+    assert_eq!(requirements[0]["kind"], "requirement");
+    assert_eq!(requirements[0]["title"], "cart: Keep");
+    assert_eq!(requirements[0]["body"], "SHALL keep a kiwi");
+    assert_eq!(requirements[0]["status"], "in force");
+    assert_eq!(found["decisions"], json!([]));
+    assert_eq!(found["others"], json!([]));
 }
 
 #[test]
@@ -916,6 +936,7 @@ fn overview_prints_json_with_complete_lists() {
         assert_eq!(none[list], json!([]), "{list}");
     }
     assert_eq!(none["lastSession"], Value::Null);
+    assert_eq!(none["specs"], Value::Null);
 
     cli.run(&["sync"]);
     let long = "title ".repeat(30).trim().to_owned();

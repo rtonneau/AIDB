@@ -1,9 +1,10 @@
 //! The living specs of a project, whose files gps sends. See docs/gps.md.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::Path;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use jiff::Timestamp;
 use rusqlite::{Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -80,6 +81,96 @@ struct Counts {
     changed: usize,
     removed: usize,
 }
+
+/// The capabilities in force of a project, by name.
+#[derive(Debug, Serialize)]
+pub struct Listed {
+    pub project: String,
+    pub capabilities: Vec<Capability>,
+}
+
+/// A capability in force.
+#[derive(Debug, Serialize)]
+pub struct Capability {
+    pub capability: String,
+    pub title: String,
+    pub purpose: String,
+    /// How many are in force.
+    pub requirements: usize,
+    /// The title and the purpose were purged, and are empty.
+    #[serde(skip)]
+    purged: bool,
+}
+
+/// One capability with its requirements in force.
+#[derive(Debug, Serialize)]
+pub struct Shown {
+    pub project: String,
+    pub capability: String,
+    pub title: String,
+    pub purpose: String,
+    pub requirements: Vec<Requirement>,
+    #[serde(skip)]
+    purged: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Requirement {
+    pub id: String,
+    pub name: String,
+    pub text: String,
+    pub at: String,
+    pub session: Option<String>,
+}
+
+impl Listed {
+    pub fn text(&self) -> String {
+        if self.capabilities.is_empty() {
+            return "No specs are stored for this project".into();
+        }
+        let lines: Vec<_> = self
+            .capabilities
+            .iter()
+            .map(|c| {
+                let (title, purpose) = if c.purged {
+                    (PURGED, PURGED)
+                } else {
+                    (c.title.as_str(), c.purpose.as_str())
+                };
+                format!(
+                    "{}: {} (requirements: {})\n  {}",
+                    c.capability,
+                    title,
+                    c.requirements,
+                    purpose.lines().next().unwrap_or_default()
+                )
+            })
+            .collect();
+        lines.join("\n")
+    }
+}
+
+impl Shown {
+    pub fn text(&self) -> String {
+        let (title, purpose) = if self.purged {
+            (PURGED, PURGED)
+        } else {
+            (self.title.as_str(), self.purpose.as_str())
+        };
+        let mut out = format!("# {}: {title}\n\n{purpose}", self.capability);
+        for r in &self.requirements {
+            let _ = write!(out, "\n\n## {}", r.name);
+            if let Some(session) = &r.session {
+                let _ = write!(out, "\nSession: {session}");
+            }
+            let _ = write!(out, "\n\n{}", r.text);
+        }
+        out
+    }
+}
+
+/// Shown for the title and the purpose of a capability that were purged.
+const PURGED: &str = "[purged]";
 
 /// The spec file of a capability, from the top of the project.
 pub(crate) fn spec_path(capability: &str) -> String {
@@ -381,6 +472,70 @@ impl Store {
         }
         tx.commit()?;
         Ok(stored)
+    }
+
+    /// The capabilities in force of a project.
+    pub fn capabilities(&self, project: &str) -> Result<Listed> {
+        // A purged capability version doesn't say what it was of, so requirements in force are
+        // what is left to know the capability by.
+        let mut found = self.db.prepare(
+            "SELECT capability, title, purpose, requirements, 0 FROM specs WHERE project = ?1
+             UNION ALL
+             SELECT capability, '', '', count(*), 1 FROM requirements
+             WHERE project = ?1 AND in_force
+               AND capability NOT IN (SELECT capability FROM specs WHERE project = ?1)
+             GROUP BY capability
+             ORDER BY capability, title, purpose",
+        )?;
+        let mut capabilities = found
+            .query_map([project], |r| {
+                Ok(Capability {
+                    capability: r.get(0)?,
+                    title: r.get(1)?,
+                    purpose: r.get(2)?,
+                    requirements: r.get::<_, i64>(3)? as usize,
+                    purged: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Two can be in force until the next send, after two branches were merged.
+        capabilities.dedup_by(|a, b| a.capability == b.capability);
+        Ok(Listed {
+            project: project.to_owned(),
+            capabilities,
+        })
+    }
+
+    /// A capability in force and its requirements in force, by name.
+    pub fn capability(&self, project: &str, capability: &str) -> Result<Shown> {
+        let listed = self.capabilities(project)?.capabilities;
+        let Some(found) = listed.into_iter().find(|c| c.capability == capability) else {
+            bail!("there is no capability \"{capability}\" in force for this project");
+        };
+        let mut requirements = self.db.prepare(
+            // The id is a number in the per-user database and text in a repo database.
+            "SELECT CAST(id AS TEXT), name, text, at, session FROM requirements
+             WHERE project = ?1 AND capability = ?2 AND in_force ORDER BY name, text",
+        )?;
+        let requirements = requirements
+            .query_map([project, capability], |r| {
+                Ok(Requirement {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    text: r.get(2)?,
+                    at: r.get(3)?,
+                    session: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Shown {
+            project: project.to_owned(),
+            capability: found.capability,
+            title: found.title,
+            purpose: found.purpose,
+            requirements,
+            purged: found.purged,
+        })
     }
 
     /// Every version of the project's requirements and capabilities, oldest first.

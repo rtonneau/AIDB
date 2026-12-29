@@ -27,6 +27,8 @@ const TOPIC_LINE: usize = 300;
 pub struct Overview {
     pub project: String,
     pub events: Span,
+    /// Absent when no requirement is in force.
+    pub specs: Option<Specs>,
     /// Months when the history is within one year, otherwise years. Newest first.
     pub periods: Vec<Period>,
     pub last_session: Option<LastSession>,
@@ -36,6 +38,13 @@ pub struct Overview {
     pub decisions_in_force: Vec<InForce>,
     pub not_in_force: Vec<NotInForce>,
     pub open: Vec<Open>,
+}
+
+/// What the living specs hold.
+#[derive(Debug, Serialize)]
+pub struct Specs {
+    pub capabilities: usize,
+    pub requirements: usize,
 }
 
 /// How many entries there are, and when the first and last were.
@@ -103,15 +112,23 @@ pub struct Open {
 
 const NOT_IN_FORCE: &str = "kind = 'decision' AND status <> 'in force'";
 const OPEN: &str = "kind = 'note' AND status = 'open'";
+/// The living specs are not history: they have a line of their own.
+const NOT_SPECS: &str = "kind NOT IN ('requirement', 'capability')";
 
 impl Store {
     pub fn overview(&self, project: &str) -> Result<String> {
         let span = self.span(project)?;
         let name = clip(project, MAX_TITLE);
+        let specs = self.spec_counts(project)?.map(|s| {
+            format!(
+                "Specs in force: capabilities {}, requirements {}. Read them with `aidb gps specs`\n",
+                s.capabilities, s.requirements
+            )
+        });
         let (Some(first), Some(last)) = (&span.first, &span.last) else {
-            return Ok(format!(
-                "# {name}\nNothing is recorded for this project yet.\n"
-            ));
+            let body = specs.as_deref();
+            let body = body.unwrap_or("Nothing is recorded for this project yet.\n");
+            return Ok(format!("# {name}\n{body}"));
         };
 
         let mut top = format!(
@@ -133,6 +150,7 @@ impl Store {
             ));
         }
         writeln!(top, "Events per {label}: {}", parts.join(", "))?;
+        top.extend(specs);
 
         let summary: Vec<_> = self
             .last_session(project)?
@@ -217,6 +235,7 @@ impl Store {
         Ok(Overview {
             project: project.to_owned(),
             events,
+            specs: self.spec_counts(project)?,
             periods,
             last_session: self.last_session(project)?,
             gps_sessions: self.gps_sessions(project)?,
@@ -227,9 +246,20 @@ impl Store {
         })
     }
 
+    fn spec_counts(&self, project: &str) -> Result<Option<Specs>> {
+        let capabilities = self.capabilities(project)?.capabilities;
+        let requirements = capabilities.iter().map(|c| c.requirements).sum();
+        Ok((requirements > 0).then_some(Specs {
+            capabilities: capabilities.len(),
+            requirements,
+        }))
+    }
+
     fn span(&self, project: &str) -> Result<Span> {
         Ok(self.db.query_row(
-            "SELECT count(*), min(at), max(at) FROM entry WHERE project = ?1",
+            &format!(
+                "SELECT count(*), min(at), max(at) FROM entry WHERE project = ?1 AND {NOT_SPECS}"
+            ),
             [project],
             |r| {
                 Ok(Span {
@@ -251,8 +281,10 @@ impl Store {
             ("year", 4)
         };
         let periods = self.rows(
-            "SELECT substr(at, 1, ?2) AS period, count(*) FROM entry WHERE project = ?1
-             GROUP BY period ORDER BY period DESC",
+            &format!(
+                "SELECT substr(at, 1, ?2) AS period, count(*) FROM entry
+                 WHERE project = ?1 AND {NOT_SPECS} GROUP BY period ORDER BY period DESC"
+            ),
             params![project, len],
             |r| {
                 Ok(Period {
@@ -309,10 +341,12 @@ impl Store {
     /// The newest entries, without the steps of tickets, which would crowd out the rest.
     fn latest(&self, project: &str) -> Result<Vec<Latest>> {
         self.rows(
-            "SELECT id, at, kind, title FROM entry e WHERE project = ?1
-               AND NOT (kind = 'activity' AND EXISTS (SELECT 1 FROM event v WHERE v.id = e.id
-                   AND json_extract(v.payload, '$.detail.ticket') IS NOT NULL))
-             ORDER BY at DESC, id DESC LIMIT ?2",
+            &format!(
+                "SELECT id, at, kind, title FROM entry e WHERE project = ?1 AND {NOT_SPECS}
+                   AND NOT (kind = 'activity' AND EXISTS (SELECT 1 FROM event v WHERE v.id = e.id
+                       AND json_extract(v.payload, '$.detail.ticket') IS NOT NULL))
+                 ORDER BY at DESC, id DESC LIMIT ?2"
+            ),
             params![project, MAX_LATEST as i64],
             |r| {
                 Ok(Latest {
