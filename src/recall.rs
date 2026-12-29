@@ -26,6 +26,8 @@ pub struct Hit {
     pub project: String,
     pub at: String,
     pub kind: String,
+    /// For a note: finding, problem or question.
+    pub note_type: Option<String>,
     pub title: String,
     pub body: String,
     pub topic: Option<String>,
@@ -37,7 +39,7 @@ pub struct Hit {
 }
 
 const COLUMNS: &str = "e.id, e.project, e.at, e.kind, e.title, e.body, e.topic, e.status,
-    e.status_note, r.id, r.title, e.paths";
+    e.status_note, r.id, r.title, e.paths, e.note_type";
 
 fn read_hit(r: &Row) -> rusqlite::Result<Hit> {
     let newer: Option<i64> = r.get(9)?;
@@ -47,6 +49,7 @@ fn read_hit(r: &Row) -> rusqlite::Result<Hit> {
         project: r.get(1)?,
         at: r.get(2)?,
         kind: r.get(3)?,
+        note_type: r.get(12)?,
         title: r.get(4)?,
         body: r.get(5)?,
         topic: r.get(6)?,

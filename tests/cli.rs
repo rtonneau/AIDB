@@ -640,8 +640,7 @@ fn sync_prints_json() {
 fn other_commands_refuse_json_before_doing_anything() {
     let cli = Cli::new();
     for args in [
-        &["recall", "x"][..],
-        &["overview"],
+        &["overview"][..],
         &["rebuild"],
         &["purge", "1", "--yes"],
         &["path"],
@@ -656,7 +655,7 @@ fn other_commands_refuse_json_before_doing_anything() {
         assert!(out.stdout.is_empty(), "{args:?}");
         let error = String::from_utf8(out.stderr).unwrap();
         assert!(
-            error.contains("--json works with record and sync"),
+            error.contains("--json works with record, recall and sync"),
             "{error}"
         );
     }
@@ -675,4 +674,107 @@ fn a_failure_with_json_is_text_on_stderr() {
     assert!(out.stdout.is_empty());
     let error = String::from_utf8(out.stderr).unwrap();
     assert!(error.contains("there is no decision or note #9"), "{error}");
+}
+
+#[test]
+fn recall_past_its_limit_answers_in_these_words() {
+    let cli = Cli::new();
+    for title in ["Apple one", "Apple two"] {
+        cli.run(&[
+            "record", "decision", title, "--reason", "Why", "--path", "a.rs",
+        ]);
+    }
+    for (query, hit) in [("apple", "#1 Apple one"), ("a.rs", "#2 Apple two")] {
+        let found = cli.run(&["recall", query, "--limit", "1"]);
+        // The second line under the heading starts with the day.
+        let (before, after) = found.split_once("\n  ").unwrap();
+        assert_eq!(
+            format!("{before}\n  DAY{}", &after[10..]),
+            format!(
+                "## Decisions\n\n{hit}\n  DAY | decision | in force\n  Why\n  \
+                 Files: a.rs (not there now)\n"
+            )
+        );
+    }
+}
+
+// scenario: command-line/recall as JSON
+#[test]
+fn recall_prints_json() {
+    let cli = Cli::new();
+    cli.write("src/a.rs", "fn a() {}\n");
+    cli.git(&["add", "."]);
+    cli.commit("Add a");
+    let long = "word ".repeat(200);
+    let decide = |title| {
+        cli.run(&[
+            "record", "decision", title, "--reason", &long, "--path", "src/a.rs",
+        ]);
+    };
+    decide("Apple one");
+    decide("Apple two");
+    cli.run(&["record", "replace", "1", "--by", "2"]);
+    cli.run(&["record", "problem", "Apple rot"]);
+    cli.git(&["mv", "src/a.rs", "src/b.rs"]);
+    cli.commit("Move a");
+
+    let found = json_of(&cli, &["recall", "apple", "--json"]);
+    assert_eq!(found["schemaVersion"], 1);
+    assert_eq!(found["truncated"], false);
+    assert!(found["project"].is_string());
+    let old = found["decisions"].as_array().unwrap();
+    let old = old.iter().find(|entry| entry["id"] == 1).unwrap();
+    assert_eq!(old["replacedBy"], json!({ "id": 2, "title": "Apple two" }));
+    assert_eq!(old["status"], "replaced");
+    assert_eq!(old["body"].as_str().unwrap().trim(), long.trim());
+    assert_eq!(old["at"].as_str().unwrap().len(), 20);
+    assert_eq!(
+        old["paths"],
+        json!([{ "path": "src/a.rs", "now": "src/b.rs", "exists": true }])
+    );
+    let note = &found["others"][0];
+    assert_eq!(note["kind"], "note");
+    assert_eq!(note["noteType"], "problem");
+    assert_eq!(note["paths"], json!([]));
+
+    let all = json_of(&cli, &["recall", "--all", "apple", "--json"]);
+    assert_eq!(all["project"], Value::Null);
+    assert_eq!(all["decisions"][0]["paths"][0]["exists"], Value::Null);
+
+    let none = json_of(&cli, &["recall", "zebra", "--json"]);
+    assert_eq!(none["decisions"], json!([]));
+    assert_eq!(none["others"], json!([]));
+    assert_eq!(none["truncated"], false);
+
+    let by_path = json_of(&cli, &["recall", "--path", "src/b.rs", "--json"]);
+    assert_eq!(by_path["decisions"][0]["id"], 2);
+    assert_eq!(by_path["decisions"][1]["id"], 1);
+}
+
+#[test]
+fn recall_says_when_the_limit_cut_it_off() {
+    let cli = Cli::new();
+    for title in ["Apple one", "Apple two"] {
+        cli.run(&[
+            "record", "decision", title, "--reason", "Why", "--path", "a.rs",
+        ]);
+    }
+    // Found by the file name as well as by the text.
+    for ask in [
+        &["apple"][..],
+        &["a.rs"],
+        &["--path", "a.rs"],
+        &["--all", "apple"],
+    ] {
+        for (limit, cut, shown) in [("2", false, 2), ("1", true, 1)] {
+            let args = [&["recall", "--json", "--limit", limit], ask].concat();
+            let found = json_of(&cli, &args);
+            assert_eq!(found["truncated"], cut, "{args:?}");
+            assert_eq!(found["decisions"].as_array().unwrap().len(), shown);
+        }
+    }
+    // A file name finds one, and the other words find one more.
+    cli.run(&["record", "decision", "Pear", "--reason", "Why"]);
+    let found = json_of(&cli, &["recall", "a.rs", "pear", "--limit", "2", "--json"]);
+    assert_eq!(found["truncated"], true);
 }

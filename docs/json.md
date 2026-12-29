@@ -1,6 +1,6 @@
 # JSON output
 
-Add `--json` to `record` or `sync` to get one JSON object on standard output, for scripts. The other commands refuse it.
+Add `--json` to `record`, `recall` or `sync` to get one JSON object on standard output, for scripts. The other commands refuse it.
 
 ## Version
 
@@ -23,6 +23,31 @@ Every `record` subcommand prints the same object.
 | `id` | the number of the new event |
 | `hidden` | text that was marked private or looks like a secret was left out |
 | `related` | up to three decisions in force that a new decision might replace. Empty for everything else, and for a decision recorded with `--replaces` |
+
+## recall
+
+```json
+{"schemaVersion":1,"project":"github.com/owner/repo","decisions":[{"id":2,"project":"github.com/owner/repo","at":"2026-01-31T09:30:00Z","kind":"decision","noteType":null,"title":"Use SQLite","body":"Local and open to any client","topic":"storage","status":"in force","statusNote":null,"replacedBy":null,"paths":[{"path":"src/db.rs","now":"src/store.rs","exists":true}]}],"others":[],"truncated":false}
+```
+
+| Field | Meaning |
+|---|---|
+| `project` | the project that was searched, or `null` with `--all` |
+| `decisions`, `others` | the matches, in the order of the text answer. `--limit` applies to each list |
+| `truncated` | `decisions` or `others` had more matches than the limit |
+
+Each entry:
+
+| Field | Meaning |
+|---|---|
+| `id`, `project`, `at` | number, project key and UTC time |
+| `kind` | `decision`, `note` or `commit` |
+| `noteType` | `finding`, `problem` or `question` for a note, otherwise `null` |
+| `title`, `body`, `topic` | complete text. `body` is a decision's reason or a note's details, and empty for a commit. `topic` can be `null` |
+| `status` | `in force`, `replaced`, `withdrawn`, `resolved`, `open`, `noted` or `done` |
+| `statusNote` | why it was withdrawn or resolved, or `null` |
+| `replacedBy` | `{id, title}` of the newer decision, or `null` |
+| `paths` | every file and folder it is about. `path` is as recorded, `now` is where git moved it or `null`, and `exists` says whether it is there now, `null` with `--all` |
 
 ## sync
 

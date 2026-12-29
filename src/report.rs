@@ -59,6 +59,53 @@ pub fn to_json(data: &impl Serialize) -> Result<String> {
     })?)
 }
 
+/// The answer to a question, as data.
+#[derive(Debug, Serialize)]
+pub struct Recalled {
+    /// Absent when all projects were searched.
+    pub project: Option<String>,
+    pub decisions: Vec<Entry>,
+    pub others: Vec<Entry>,
+    /// Either list had more matches than the limit.
+    pub truncated: bool,
+}
+
+/// One decision, note or commit.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: i64,
+    pub project: String,
+    pub at: String,
+    pub kind: String,
+    pub note_type: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub topic: Option<String>,
+    pub status: String,
+    pub status_note: Option<String>,
+    pub replaced_by: Option<Replacement>,
+    pub paths: Vec<PathState>,
+}
+
+/// The newer decision that took the place of one.
+#[derive(Debug, Serialize)]
+pub struct Replacement {
+    pub id: i64,
+    pub title: String,
+}
+
+/// A file that an entry is about, and what became of it.
+#[derive(Debug, Serialize)]
+pub struct PathState {
+    /// As it was recorded.
+    pub path: String,
+    /// Where git moved it.
+    pub now: Option<String>,
+    /// Whether it is there. Unknown when all projects were searched.
+    pub exists: Option<bool>,
+}
+
 impl Store {
     /// Records an event, and points at decisions that it might replace.
     pub fn record(&mut self, ctx: &Context, event: &Event) -> Result<Recorded> {
@@ -84,7 +131,7 @@ impl Store {
             ("Decisions", Scope::Decisions, 600),
             ("Other", Scope::Others, 200),
         ] {
-            let (hits, moved) = self.find(ask, path.as_deref(), scope)?;
+            let Found { hits, moved, .. } = self.find(ask, path.as_deref(), scope)?;
             if hits.is_empty() {
                 continue;
             }
@@ -108,15 +155,49 @@ impl Store {
         Ok(out.trim_end().to_owned())
     }
 
+    /// The same entries as `recall_text`, complete.
+    pub fn recall_data(&self, ask: &Ask) -> Result<Recalled> {
+        let path = ask.path.map(|path| ask.checkout.normalize(path));
+        let mut truncated = false;
+        let mut list = |scope| -> Result<Vec<Entry>> {
+            let found = self.find(ask, path.as_deref(), scope)?;
+            truncated |= found.truncated;
+            Ok(found
+                .hits
+                .into_iter()
+                .take(ask.limit)
+                .map(|hit| entry(hit, ask, &found.moved))
+                .collect())
+        };
+        let decisions = list(Scope::Decisions)?;
+        let others = list(Scope::Others)?;
+        Ok(Recalled {
+            project: ask.project.map(str::to_owned),
+            decisions,
+            others,
+            truncated,
+        })
+    }
+
     /// The entries that answer the question, and where their files are now.
-    fn find(&self, ask: &Ask, path: Option<&str>, scope: Scope) -> Result<(Vec<Hit>, Moved)> {
+    ///
+    /// A lookup by path gives every match. Otherwise there are at most as many as the limit.
+    fn find(&self, ask: &Ask, path: Option<&str>, scope: Scope) -> Result<Found> {
+        // One more than asked for tells whether there are more.
+        let over = ask.limit.saturating_add(1);
         let Some(project) = ask.project else {
             ensure!(
                 path.is_none(),
                 "a file can only be looked up in one project"
             );
-            let hits = self.recall(None, ask.query, scope, ask.limit)?;
-            return Ok((hits, Moved::new()));
+            let mut hits = self.recall(None, ask.query, scope, over)?;
+            let truncated = hits.len() > ask.limit;
+            hits.truncate(ask.limit);
+            return Ok(Found {
+                hits,
+                moved: Moved::new(),
+                truncated,
+            });
         };
         // Words that can be a file name, such as store.rs or src/store.rs.
         let names: Vec<String> = ask
@@ -143,6 +224,7 @@ impl Store {
                 })
             });
         }
+        let truncated;
         if let Some(path) = path {
             // What is about exactly this file comes before what is about a whole folder.
             hits.sort_by_key(|hit| {
@@ -155,16 +237,57 @@ impl Store {
                     !exact,
                 )
             });
+            truncated = hits.len() > ask.limit;
         } else {
-            hits.truncate(ask.limit);
-            for hit in self.recall(Some(project), ask.query, scope, ask.limit)? {
-                if hits.len() < ask.limit && hits.iter().all(|known| known.id != hit.id) {
+            for hit in self.recall(Some(project), ask.query, scope, over)? {
+                if hits.iter().all(|known| known.id != hit.id) {
                     hits.push(hit);
                 }
             }
+            truncated = hits.len() > ask.limit;
+            hits.truncate(ask.limit);
             moved = locate(&hits, ask.checkout);
         }
-        Ok((hits, moved))
+        Ok(Found {
+            hits,
+            moved,
+            truncated,
+        })
+    }
+}
+
+/// What `find` came up with.
+struct Found {
+    hits: Vec<Hit>,
+    moved: Moved,
+    truncated: bool,
+}
+
+fn entry(hit: Hit, ask: &Ask, moved: &Moved) -> Entry {
+    let paths = hit
+        .paths
+        .into_iter()
+        .map(|path| {
+            let now = moved.get(&path).cloned();
+            let exists = ask
+                .project
+                .map(|_| ask.checkout.has(now.as_deref().unwrap_or(&path)));
+            PathState { path, now, exists }
+        })
+        .collect();
+    Entry {
+        id: hit.id,
+        project: hit.project,
+        at: hit.at,
+        kind: hit.kind,
+        note_type: hit.note_type,
+        title: hit.title,
+        body: hit.body,
+        topic: hit.topic,
+        status: hit.status,
+        status_note: hit.status_note,
+        replaced_by: hit.replaced_by.map(|(id, title)| Replacement { id, title }),
+        paths,
     }
 }
 
