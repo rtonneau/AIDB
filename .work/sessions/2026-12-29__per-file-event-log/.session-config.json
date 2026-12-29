@@ -86,6 +86,30 @@
         "ticket": "01-event-files",
         "commit": "242452c"
       }
+    },
+    {
+      "at": "2026-12-29T14:02:58.217Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-compact.md",
+        "03-implement/02-compact/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-compact"
+      }
+    },
+    {
+      "at": "2026-12-29T14:16:10.187Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-compact/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-compact",
+        "commit": "7a32844"
+      }
     }
   ],
   "start_commit": "8ff99a5747687e25c30600df4e5b2a222d36775f",
