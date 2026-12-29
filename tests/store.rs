@@ -296,6 +296,7 @@ fn rebuild_gives_exactly_the_same_state() {
     assert_eq!(db.state(), before);
 }
 
+// scenario: project-identity/remote added later
 #[test]
 fn a_new_remote_does_not_split_the_history() {
     let mut db = db();

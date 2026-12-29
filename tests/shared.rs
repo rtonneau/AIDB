@@ -1756,6 +1756,8 @@ fn other_checkout(repo: &Repo) -> String {
 
 // scenario: shared-database/opt in
 // scenario: shared-database/nothing local published
+// scenario: project-connection/git settings
+// scenario: project-connection/report of the copy
 #[test]
 fn opting_in_copies_the_authored_events_in_order_with_their_links() {
     let repo = Repo::new(false);
@@ -1933,6 +1935,7 @@ fn opting_in_again_or_on_another_branch_gives_each_event_the_same_id() {
     assert!(!holds_secret(&repo));
 }
 
+// scenario: project-connection/event files not shared
 #[test]
 fn opting_in_is_refused_before_anything_is_written() {
     let repo = Repo::new(false);
@@ -1988,6 +1991,7 @@ fn opting_in_is_refused_before_anything_is_written() {
     repo.fails(&["init", "--repo", "--undo"]);
 }
 
+// scenario: project-connection/undo with a repo database
 #[test]
 fn plain_init_keeps_the_repo_database_and_undo_leaves_it_in_place() {
     let repo = Repo::new(false);
@@ -2302,6 +2306,8 @@ fn two_purges_in_one_file_give_a_conflict_that_aidb_points_at() {
     );
 }
 
+// scenario: project-connection/git settings
+// scenario: project-connection/undo with a repo database
 #[test]
 fn opting_in_tells_git_to_leave_the_event_files_as_they_are() {
     let repo = Repo::new(false);

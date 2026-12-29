@@ -355,6 +355,7 @@ fn designed_at(time: &str, title: &str) -> Value {
     with(step, "at", format!("2099-01-01T09:00:{time}Z").into())
 }
 
+// scenario: gps-activity/older step arrives late
 #[test]
 fn an_older_step_that_arrives_late_leaves_the_decision_as_it_is() {
     for shared in [false, true] {
@@ -541,6 +542,8 @@ fn input_that_is_not_as_documented_stores_nothing_and_names_the_field() {
 }
 
 // scenario: gps-activity/design recorded
+// scenario: gps-activity/new design
+// scenario: gps-activity/corrected by hand
 #[test]
 fn an_approved_design_is_one_decision_that_a_new_design_amends() {
     for shared in [false, true] {
@@ -775,6 +778,7 @@ fn opting_in_copies_steps_and_designs_under_the_same_ids() {
     assert_eq!(fresh.ids(), ids);
 }
 
+// scenario: gps-activity/purged step or design
 #[test]
 fn a_purged_step_or_design_stays_purged_when_it_is_sent_again() {
     for shared in [false, true] {
@@ -1054,6 +1058,23 @@ fn imported(steps: usize, decisions: usize) -> String {
     )
 }
 
+/// Makes a folder that is a link to another one.
+fn link(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    // A junction needs no rights, which a symbolic link does. mklink reads / as an option.
+    #[cfg(windows)]
+    assert!(
+        Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target].map(|path| path.to_str().unwrap().replace('/', "\\")))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
 // scenario: gps-activity/backfill
 #[test]
 fn import_stores_what_the_sessions_hold_and_a_second_run_adds_nothing() {
@@ -1150,6 +1171,7 @@ fn config(session: &str) -> String {
     .to_string()
 }
 
+// scenario: gps-activity/private text across sections
 #[test]
 fn what_is_marked_private_in_a_session_file_is_hidden_before_it_is_read() {
     let repo = Repo::new(false);
@@ -1182,6 +1204,7 @@ fn what_is_marked_private_in_a_session_file_is_hidden_before_it_is_read() {
     assert!(!repo.found("Shown").is_empty());
 }
 
+// scenario: gps-activity/session without a history
 #[test]
 fn a_session_without_a_history_is_imported_from_the_times_it_kept() {
     let repo = Repo::new(false);
@@ -1243,6 +1266,7 @@ fn a_failed_import_does_not_hide_what_init_repo_copied() {
     assert!(error.contains("aidb gps import"), "{error}");
 }
 
+// scenario: gps-activity/link out of the sessions
 #[test]
 fn a_sessions_folder_that_leads_out_of_the_checkout_is_not_read() {
     let repo = Repo::new(false);
@@ -1250,23 +1274,25 @@ fn a_sessions_folder_that_leads_out_of_the_checkout_is_not_read() {
     std::fs::create_dir_all(outside.join("s")).unwrap();
     std::fs::write(outside.join("s/.session-config.json"), config("s")).unwrap();
     std::fs::create_dir(repo.checkout.join(".work")).unwrap();
-    let link = repo.checkout.join(".work").join("sessions");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside, &link).unwrap();
-    // A junction needs no rights, which a symbolic link does.
-    #[cfg(windows)]
-    assert!(
-        Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .args([&link, &outside])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    link(&outside, &repo.checkout.join(".work/sessions"));
     let (ok, _, error) = repo.try_run(&["gps", "import"], "");
     assert!(
         !ok && error.contains("leads out of the checkout"),
+        "{error}"
+    );
+
+    // A link of one session leaves out only that one.
+    let repo = Repo::new(false);
+    repo.file("inside/.session-config.json", &config("inside"));
+    link(
+        &outside.join("s"),
+        &repo.checkout.join(".work/sessions/linked"),
+    );
+    let (ok, out, error) = repo.try_run(&["gps", "import"], "");
+    assert!(ok, "{error}");
+    assert_eq!(out, imported(1, 0));
+    assert!(
+        error.contains("session linked was not imported") && error.contains("is not a file in"),
         "{error}"
     );
 }

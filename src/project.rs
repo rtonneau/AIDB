@@ -188,6 +188,8 @@ fn remote_key(url: &str) -> String {
 mod tests {
     use super::remote_key;
 
+    // scenario: project-identity/same remote written two ways
+    // scenario: project-identity/credentials in the address
     #[test]
     fn every_address_of_a_repo_has_one_key_without_credentials() {
         for url in [
