@@ -140,15 +140,49 @@
         "ticket": "03-project-and-gps-specs",
         "commit": "42e66eb"
       }
+    },
+    {
+      "at": "2026-12-29T23:15:22.846Z",
+      "event": "pr_opened",
+      "phase": "finish-pending",
+      "detail": {
+        "url": "https://github.com/rtonneau/AIDB/pull/6"
+      }
+    },
+    {
+      "at": "2026-12-29T23:15:22.862Z",
+      "event": "spec_merged",
+      "phase": "finish-pending",
+      "detail": {
+        "capabilities": [
+          "claude-tools",
+          "decisions-and-notes",
+          "event-log",
+          "gps-activity",
+          "project-connection",
+          "recall",
+          "secret-filtering",
+          "shared-database"
+        ]
+      }
+    },
+    {
+      "at": "2026-12-29T23:15:17.309Z",
+      "event": "session_finished",
+      "phase": "finished",
+      "files": [
+        "INDEX.md"
+      ]
     }
   ],
   "start_commit": "ddcbc2e2d7a9e0b77211b86a4b6c6e834f95fbd0",
-  "current_phase": "finish-pending",
+  "current_phase": "finished",
   "git": {
     "branch": "test/close-spec-gaps",
     "base_branch": "main",
     "branch_created_at": "2026-12-29T23:03:50.616Z",
-    "pr_url": null
+    "pr_url": "https://github.com/rtonneau/AIDB/pull/6"
   },
-  "ship_mode": "inline"
+  "ship_mode": "inline",
+  "finished_at": "2026-12-29T23:15:17.309Z"
 }
