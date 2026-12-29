@@ -11,4 +11,5 @@ pub mod reminder;
 pub mod report;
 mod secret;
 pub mod shared;
+pub mod specs;
 pub mod store;

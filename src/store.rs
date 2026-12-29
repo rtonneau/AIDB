@@ -14,13 +14,16 @@ use serde::{Deserialize, Serialize};
 use crate::event::{Change, Context, Event};
 use crate::secret;
 use crate::shared::{self, Repo};
+use crate::specs::Version;
 
-pub(crate) const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = include_str!("schema.sql");
 /// What version 2 added.
 const REMINDER: &str = include_str!("reminder.sql");
 /// What version 3 added.
 const DERIVED: &str = include_str!("derived.sql");
+/// What version 4 added.
+const SPECS: &str = include_str!("specs.sql");
 pub(crate) const GUARD: &str = include_str!("guard.sql");
 pub(crate) const UNGUARD: &str = "DROP TRIGGER event_no_update; DROP TRIGGER event_no_delete;";
 
@@ -105,6 +108,7 @@ impl Store {
                 tx.execute_batch(SCHEMA)?;
                 tx.execute_batch(REMINDER)?;
                 tx.execute_batch(DERIVED)?;
+                tx.execute_batch(SPECS)?;
                 if self.repo.is_some() {
                     tx.execute_batch(shared::LOCAL)?;
                     shared::mark(&tx)?;
@@ -112,13 +116,13 @@ impl Store {
                 tx.execute_batch(GUARD)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
-            1 => {
-                tx.execute_batch(REMINDER)?;
-                tx.execute_batch(DERIVED)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            }
-            2 => {
-                tx.execute_batch(DERIVED)?;
+            1..SCHEMA_VERSION => {
+                for (added_in, sql) in [(2, REMINDER), (3, DERIVED), (4, SPECS)] {
+                    if version < added_in {
+                        tx.execute_batch(sql)?;
+                    }
+                }
+                rebuild(&tx, self.repo.is_some())?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             SCHEMA_VERSION => {}
@@ -412,7 +416,7 @@ pub(crate) fn insert_event(
         Event::ProjectLinked { .. } => ctx.project.clone(),
         _ => current_key(tx, &ctx.project)?,
     };
-    check_target(tx, &project, event, in_repo)?;
+    check_target(tx, &project, event, in_repo, derived.is_some())?;
     let mut event = event.clone();
     event.hide_secrets();
     let paths: Vec<String> = ctx.paths.iter().map(|path| secret::hide(path)).collect();
@@ -502,12 +506,25 @@ pub(crate) fn current_key(db: &Connection, project: &str) -> Result<String> {
     Ok(key.unwrap_or_else(|| project.to_owned()))
 }
 
-/// Refuses an event that refers to something it can't change.
-fn check_target(db: &Connection, project: &str, event: &Event, in_repo: bool) -> Result<()> {
+/// Refuses an event that refers to something it can't change. Only aidb itself, which gives such
+/// an event a `derived` id, changes what comes from a spec: the original is the spec file.
+fn check_target(
+    db: &Connection,
+    project: &str,
+    event: &Event,
+    in_repo: bool,
+    derived: bool,
+) -> Result<()> {
     let row = match event {
         Event::Decision {
             replaces: Some(id), ..
-        } => *id,
+        }
+        | Event::Requirement(Version {
+            replaces: Some(id), ..
+        })
+        | Event::Capability(Version {
+            replaces: Some(id), ..
+        }) => *id,
         Event::Correction { target, .. } => *target,
         _ => return Ok(()),
     };
@@ -528,9 +545,11 @@ fn check_target(db: &Connection, project: &str, event: &Event, in_repo: bool) ->
     };
     let replaced_by = replaced_by.map(name).transpose()?;
     ensure!(owner == project, "#{target} belongs to {owner}");
+    let from_spec = derived && matches!(kind.as_str(), "requirement" | "capability");
     match event {
-        Event::Decision { .. } => {
-            ensure!(kind == "decision", "#{target} is a {kind}, not a decision");
+        Event::Decision { .. } | Event::Requirement(_) | Event::Capability(_) => {
+            let same = event.kind();
+            ensure!(kind == same, "#{target} is a {kind}, not a {same}");
             if let Some(newer) = replaced_by {
                 bail!("#{target} was already replaced by #{newer}. Replace #{newer} instead");
             }
@@ -539,16 +558,19 @@ fn check_target(db: &Connection, project: &str, event: &Event, in_repo: bool) ->
             change: Change::ReplacedBy { by },
             ..
         } => {
-            ensure!(kind == "decision", "#{target} is a {kind}, not a decision");
+            ensure!(
+                kind == "decision" || from_spec,
+                "#{target} is a {kind}, not a decision"
+            );
             if let Some(newer) = replaced_by {
                 bail!("#{target} was already replaced by #{newer}");
             }
             let valid = db
                 .prepare(
                     "SELECT 1 FROM entry WHERE id = ?1 AND id <> ?2 AND project = ?3
-                     AND kind = 'decision' AND status = 'in force'",
+                     AND kind = ?4 AND status = 'in force'",
                 )?
-                .exists(params![by, row, project])?;
+                .exists(params![by, row, project, kind])?;
             ensure!(
                 valid,
                 "#{} is not another decision in force in this project",
@@ -563,7 +585,7 @@ fn check_target(db: &Connection, project: &str, event: &Event, in_repo: bool) ->
             "only a problem or a question can be resolved"
         ),
         _ => ensure!(
-            kind == "decision" || kind == "note",
+            kind == "decision" || kind == "note" || from_spec,
             "#{target} can't be corrected, because it is neither a decision nor a note"
         ),
     }
@@ -707,6 +729,27 @@ fn apply(tx: &Connection, id: i64) -> Result<()> {
                 None,
                 "done",
             )?;
+        }
+        Event::Requirement(version) | Event::Capability(version) => {
+            // A purged version is not in force, and nothing else has no capability.
+            let (title, status) = match &version.capability {
+                Some(capability) => (format!("{capability}: {}", version.title), "in force"),
+                None => (version.title.clone(), "withdrawn"),
+            };
+            insert(
+                tx,
+                id,
+                &row,
+                event.kind(),
+                None,
+                &title,
+                &version.text,
+                version.capability.as_deref(),
+                status,
+            )?;
+            if let Some(old) = version.replaces {
+                replace(tx, old, id)?;
+            }
         }
         Event::ProjectLinked { from } => {
             tx.execute(

@@ -10,7 +10,7 @@ use aidb::paths::Checkout;
 use aidb::project::{self, Project};
 use aidb::report::{Ask, to_json};
 use aidb::store::{Id, Store, default_path};
-use aidb::{gps, hook, init, mcp, shared};
+use aidb::{gps, hook, init, mcp, shared, specs};
 
 /// Local project memory: history and decisions in one SQLite database.
 #[derive(Parser)]
@@ -94,6 +94,9 @@ enum Gps {
     Record,
     /// Add the steps of the gps sessions in .work/sessions that are not stored yet.
     Import,
+    /// Make the stored requirements equal to the living specs, given as JSON on standard input.
+    /// See docs/gps.md.
+    RecordSpecs,
 }
 
 /// What `sync --json` prints.
@@ -245,6 +248,10 @@ fn main() -> Result<()> {
         }
         Cmd::Gps(Gps::Record) => {
             println!("{}", gps::record(&path, &cli.dir, &text("-".into())?)?);
+            return Ok(());
+        }
+        Cmd::Gps(Gps::RecordSpecs) => {
+            println!("{}", specs::record(&path, &cli.dir, &text("-".into())?)?);
             return Ok(());
         }
         Cmd::Gps(Gps::Import) => {

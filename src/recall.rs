@@ -17,7 +17,19 @@ const COMMON: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Decisions,
+    /// The requirements and capabilities of the living specs.
+    Requirements,
     Others,
+}
+
+impl Scope {
+    fn filter(self) -> &'static str {
+        match self {
+            Self::Decisions => "e.kind = 'decision'",
+            Self::Requirements => "e.kind IN ('requirement', 'capability')",
+            Self::Others => "e.kind NOT IN ('decision', 'requirement', 'capability')",
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -78,14 +90,12 @@ impl Store {
             "SELECT {COLUMNS} FROM entry_text t JOIN entry e ON e.id = t.rowid
              LEFT JOIN entry r ON r.id = e.replaced_by
              WHERE entry_text MATCH ?1 AND (?2 IS NULL OR e.project = ?2)
-               AND (e.kind = 'decision') = ?3
-             ORDER BY bm25(entry_text, 3.0, 1.0, 2.0), e.at DESC LIMIT ?4"
+               AND {}
+             ORDER BY bm25(entry_text, 3.0, 1.0, 2.0), e.at DESC LIMIT ?3",
+            scope.filter()
         ))?;
         let hits = stmt
-            .query_map(
-                params![words, project, scope == Scope::Decisions, limit as i64],
-                |r| read_hit(self, r),
-            )?
+            .query_map(params![words, project, limit as i64], |r| read_hit(self, r))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(hits)
     }
@@ -96,15 +106,14 @@ impl Store {
         let words = match_any(query);
         let mut stmt = self.db.prepare(&format!(
             "SELECT {COLUMNS} FROM entry e LEFT JOIN entry r ON r.id = e.replaced_by
-             WHERE e.project = ?1 AND (e.kind = 'decision') = ?2 AND e.paths <> '[]'
-               AND (?3 IS NULL OR e.id IN (
-                   SELECT rowid FROM entry_text WHERE entry_text MATCH ?3))
-             ORDER BY e.status IN ('in force', 'open', 'noted') DESC, e.at DESC, e.id DESC"
+             WHERE e.project = ?1 AND {} AND e.paths <> '[]'
+               AND (?2 IS NULL OR e.id IN (
+                   SELECT rowid FROM entry_text WHERE entry_text MATCH ?2))
+             ORDER BY e.status IN ('in force', 'open', 'noted') DESC, e.at DESC, e.id DESC",
+            scope.filter()
         ))?;
         let hits = stmt
-            .query_map(params![project, scope == Scope::Decisions, words], |r| {
-                read_hit(self, r)
-            })?
+            .query_map(params![project, words], |r| read_hit(self, r))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(hits)
     }

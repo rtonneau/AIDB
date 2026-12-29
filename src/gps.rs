@@ -486,16 +486,7 @@ fn read_delta(capability: &str, text: &str) -> Result<SpecChange> {
 
 /// Reads one step. An error names the field that is not as documented.
 pub fn parse(text: &str) -> Result<Input> {
-    let raw: Value = serde_json::from_str(text).context("the input is not JSON")?;
-    // Before anything reads it, so that no error message repeats a secret.
-    let mut clean = raw.clone();
-    hide(&mut clean);
-    let hidden = clean != raw;
-    let Value::Object(mut fields) = clean else {
-        bail!("the input is not a JSON object");
-    };
-    let version: u64 = take(&mut fields, "schemaVersion")?;
-    ensure!(version == 1, "field \"schemaVersion\" must be 1");
+    let (mut fields, hidden) = read_fields(text)?;
     let session: String = take(&mut fields, "session")?;
     filled("session", &session)?;
     let event: String = take(&mut fields, "event")?;
@@ -539,9 +530,7 @@ pub fn parse(text: &str) -> Result<Input> {
             filled("spec.renamed", &rename.to)?;
         }
     }
-    if let Some(unknown) = fields.keys().next() {
-        bail!("field \"{unknown}\" is not known");
-    }
+    nothing_else(&fields)?;
 
     // Small work makes no decision.
     let decides = size.as_deref().map(decides).transpose()?;
@@ -568,13 +557,37 @@ pub fn parse(text: &str) -> Result<Input> {
     })
 }
 
-fn take<T: DeserializeOwned>(fields: &mut Map<String, Value>, name: &str) -> Result<T> {
+/// The fields of a JSON object of schema version 1 with its secrets hidden, and whether there were
+/// any.
+pub(crate) fn read_fields(text: &str) -> Result<(Map<String, Value>, bool)> {
+    let raw: Value = serde_json::from_str(text).context("the input is not JSON")?;
+    // Before anything reads it, so that no error message repeats a secret.
+    let mut clean = raw.clone();
+    hide(&mut clean);
+    let hidden = clean != raw;
+    let Value::Object(mut fields) = clean else {
+        bail!("the input is not a JSON object");
+    };
+    let version: u64 = take(&mut fields, "schemaVersion")?;
+    ensure!(version == 1, "field \"schemaVersion\" must be 1");
+    Ok((fields, hidden))
+}
+
+pub(crate) fn take<T: DeserializeOwned>(fields: &mut Map<String, Value>, name: &str) -> Result<T> {
     serde_json::from_value(fields.remove(name).unwrap_or(Value::Null))
         .with_context(|| format!("field \"{name}\" is missing or has a wrong value"))
 }
 
-fn filled(name: &str, text: &str) -> Result<()> {
+pub(crate) fn filled(name: &str, text: &str) -> Result<()> {
     ensure!(!text.trim().is_empty(), "field \"{name}\" must be a text");
+    Ok(())
+}
+
+/// Refuses a field that nobody took.
+pub(crate) fn nothing_else(fields: &Map<String, Value>) -> Result<()> {
+    if let Some(unknown) = fields.keys().next() {
+        bail!("field \"{unknown}\" is not known");
+    }
     Ok(())
 }
 

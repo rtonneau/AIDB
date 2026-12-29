@@ -1095,6 +1095,9 @@ impl Repo {
                 self.publish(tx, row, event, derived)?;
                 Ok(row)
             }
+            Event::Requirement(_) | Event::Capability(_) => {
+                bail!("\"{}\" events are not kept in event files", event.kind())
+            }
         }
     }
 
