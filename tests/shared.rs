@@ -85,7 +85,12 @@ impl Repo {
     }
 
     fn try_run(&self, args: &[&str], input: &str) -> (bool, String, String) {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_aidb"))
+        // `init` looks for aidb on the PATH.
+        let exe = Path::new(env!("CARGO_BIN_EXE_aidb"));
+        let mut path = vec![exe.parent().unwrap().to_path_buf()];
+        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let mut child = Command::new(exe)
+            .env("PATH", std::env::join_paths(path).unwrap())
             .args(args)
             .current_dir(&self.checkout)
             .env("AIDB_PATH", self.per_user())
@@ -1281,4 +1286,284 @@ fn a_linked_worktree_has_its_own_copy() {
     assert!(!repo.run(&["overview"]).contains("Only on this branch"));
     assert_eq!(repo.bytes(), before);
     assert!(Path::new(&tree).join(".work/aidb/local.db").exists());
+}
+
+const NOTHING_COPIED: &str = "Copied from the per-user database: decisions: 0, notes: 0, \
+                              corrections: 0, session summaries: 0\n";
+
+/// The id and the payload of every committed event, in their order.
+fn copies(repo: &Repo) -> Vec<String> {
+    column(
+        &repo.committed(),
+        "SELECT json_array(id, payload) FROM event ORDER BY seq",
+    )
+}
+
+/// A clone that has no repo database and uses the same per-user database as `repo`.
+fn other_checkout(repo: &Repo) -> String {
+    let other = repo.dir.path().join("other");
+    let other = other.to_str().unwrap().to_owned();
+    repo.git(&["clone", "-q", ".", &other]);
+    repo.git(&["-C", &other, "remote", "set-url", "origin", REMOTE]);
+    other
+}
+
+// scenario: shared-database/opt in
+// scenario: shared-database/nothing local published
+#[test]
+fn opting_in_copies_the_authored_events_in_order_with_their_links() {
+    let repo = Repo::new(false);
+    let checkout = repo.git(&["rev-parse", "--show-toplevel"]);
+    let old = repo.decide("Use Postgres");
+    let new = repo.record(&[
+        "decision",
+        "Use SQLite",
+        "--reason",
+        "Why",
+        "--replaces",
+        &old,
+    ]);
+    let problem = repo.record(&["problem", "Slow start"]);
+    repo.record(&["resolve", &problem, "--reason", "Cached"]);
+    let body = format!("Build in {checkout}/out");
+    let outside = repo.dir.path().join("elsewhere.txt");
+    repo.record(&[
+        "finding",
+        "Where it builds",
+        "--body",
+        &body,
+        "--path",
+        "src/a.rs",
+        "--path",
+        outside.to_str().unwrap(),
+    ]);
+    let third = repo.decide("Use files");
+    repo.record(&["replace", &new, "--by", &third]);
+    repo.record(&["session-start", "--session", "s1"]);
+    repo.record(&["summary", "Chose storage", "--session", "s1"]);
+    repo.record(&["session-end", "--session", "s1"]);
+    let session = format!("{checkout}/s2");
+    repo.record(&[
+        "session-end",
+        "--session",
+        &session,
+        "--summary",
+        "Tried it",
+    ]);
+    repo.run(&["sync"]);
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().to_str().unwrap();
+    repo.run(&["-C", folder, "record", "finding", "Of another project"]);
+    // Recorded before the project had its remote, and not used since.
+    repo.git(&["remote", "remove", "origin"]);
+    repo.decide("Before the remote");
+    repo.git(&["remote", "add", "origin", REMOTE]);
+    let before = std::fs::read(repo.per_user()).unwrap();
+
+    let shown = repo.run(&["init", "--repo"]);
+    assert!(
+        shown.contains(
+            "Copied from the per-user database: decisions: 4, notes: 2, corrections: 2, \
+             session summaries: 2\n"
+        ),
+        "{shown}"
+    );
+    assert!(shown.contains("committed file: 1\n"), "{shown}");
+    assert!(shown.contains("before you commit .work/aidb/aidb.db"));
+    assert_eq!(std::fs::read(repo.per_user()).unwrap(), before);
+    assert!(repo.checkout.join(".claude/settings.json").exists());
+    assert!(repo.checkout.join("CLAUDE.md").exists());
+
+    let db = repo.committed();
+    let ids = column::<String>(&db, "SELECT id FROM event ORDER BY seq");
+    assert!(ids.iter().all(|id| is_random_id(id)), "{ids:?}");
+    assert_eq!(
+        column::<String>(&db, "SELECT kind FROM event ORDER BY seq"),
+        [
+            "decision",
+            "decision",
+            "note",
+            "correction",
+            "note",
+            "decision",
+            "correction",
+            "session_summary",
+            "session_summary",
+            "decision",
+        ]
+    );
+    let payloads = column::<String>(&db, "SELECT payload FROM event ORDER BY seq");
+    let payload = |n: usize| serde_json::from_str::<Value>(&payloads[n]).unwrap();
+    assert_eq!(payload(1)["replaces"], ids[0]);
+    assert_eq!(payload(3)["target"], ids[2]);
+    assert_eq!(payload(6)["target"], ids[1]);
+    assert_eq!(payload(6)["change"]["by"], ids[5]);
+    assert_eq!(payload(4)["body"], body, "texts are kept as written");
+    let paths = column::<String>(&db, "SELECT paths FROM event WHERE seq = 5");
+    assert_eq!(paths, [r#"["src/a.rs"]"#]);
+    let sessions = column::<String>(&db, "SELECT session FROM event WHERE seq IN (8, 9)");
+    assert_eq!(sessions[0], "s1");
+    assert!(is_random_id(&sessions[1]), "{sessions:?}");
+    drop(db);
+    let overview = repo.json(&["overview"]);
+    assert_eq!(overview["decisionsInForce"].as_array().unwrap().len(), 2);
+    assert_eq!(overview["notInForce"].as_array().unwrap().len(), 2);
+    assert_eq!(overview["open"], json!([]));
+    assert_eq!(overview["events"]["count"], 7, "with the commit");
+
+    assert_eq!(
+        std::fs::read_to_string(repo.checkout.join(".gitignore")).unwrap(),
+        ".work/aidb/local.db*\n.work/aidb/aidb.db-journal\n"
+    );
+    for name in [
+        "local.db",
+        "local.db-wal",
+        "local.db-shm",
+        "local.db-1.new",
+        "aidb.db-journal",
+    ] {
+        repo.git(&["check-ignore", "-q", &format!(".work/aidb/{name}")]);
+    }
+    let untracked = repo.git(&["status", "--porcelain", "--untracked-files=all"]);
+    assert!(
+        untracked.contains(".work/aidb/aidb.db") && !untracked.contains("local.db"),
+        "{untracked}"
+    );
+
+    let committed = repo.bytes();
+    let again = repo.run(&["init", "--repo"]);
+    assert!(again.contains(NOTHING_COPIED), "{again}");
+    assert!(!again.contains("mention a local"), "{again}");
+    assert_eq!(repo.bytes(), committed);
+}
+
+// scenario: shared-database/opt in
+#[test]
+fn opting_in_again_or_on_another_branch_gives_each_event_the_same_id() {
+    let repo = Repo::new(false);
+    std::fs::write(repo.checkout.join(".gitignore"), "/target").unwrap();
+    repo.git(&["add", ".gitignore"]);
+    repo.commit("Ignore the build");
+    let main = repo.git(&["branch", "--show-current"]);
+    let old = repo.decide("Use Postgres");
+    let new = repo.record(&[
+        "decision",
+        "Use SQLite",
+        "--reason",
+        "Why",
+        "--replaces",
+        &old,
+    ]);
+    let problem = repo.record(&["problem", "Slow start"]);
+    let other = other_checkout(&repo);
+
+    repo.git(&["checkout", "-q", "-b", "left"]);
+    repo.run(&["init", "--repo"]);
+    let left = copies(&repo);
+    assert_eq!(left.len(), 3);
+    repo.git(&["add", "-A"]);
+    repo.commit("Share the memory");
+
+    repo.git(&["checkout", "-q", "-b", "right", &main]);
+    assert!(!repo.file("aidb.db").exists());
+    repo.run(&["init", "--repo"]);
+    assert_eq!(copies(&repo), left);
+    assert_eq!(
+        std::fs::read_to_string(repo.checkout.join(".gitignore")).unwrap(),
+        "/target\n.work/aidb/local.db*\n.work/aidb/aidb.db-journal\n"
+    );
+
+    // A purge of the original doesn't change the id of its copy.
+    std::fs::remove_dir_all(repo.checkout.join(".work")).unwrap();
+    repo.run(&["purge", &problem, "--yes"]);
+    repo.run(&["init", "--repo"]);
+    let ids = |copies: &[String]| -> Vec<Value> {
+        let id = |copy: &String| serde_json::from_str::<Value>(copy).unwrap()[0].clone();
+        copies.iter().map(id).collect()
+    };
+    assert_eq!(ids(&copies(&repo)), ids(&left));
+    let marked: Vec<String> = repo
+        .committed()
+        .prepare("SELECT kind FROM event WHERE purged = 1")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(marked, ["note"]);
+
+    // Only what is new is added, and text about a purged event is not published.
+    let purged_here = ids(&left)[1].as_str().unwrap().to_owned();
+    repo.run(&["purge", &purged_here, "--yes"]);
+    repo.run(&["-C", &other, "record", "amend", &new, "--body", SECRET]);
+    let shown = repo.run(&["init", "--repo"]);
+    assert!(shown.contains("decisions: 0, notes: 0, corrections: 1"));
+    assert_eq!(copies(&repo).len(), 4);
+    assert!(!holds_secret(&repo));
+}
+
+#[test]
+fn opting_in_is_refused_before_anything_is_written() {
+    let repo = Repo::new(false);
+    repo.decide("Use SQLite");
+    let written = |dir: &Path| {
+        [".work", ".claude", ".mcp.json", "CLAUDE.md"]
+            .iter()
+            .any(|name| dir.join(name).exists())
+    };
+
+    let outside = tempfile::tempdir().unwrap();
+    let at = outside.path().to_str().unwrap();
+    let error = repo.fails(&["-C", at, "init", "--repo"]);
+    assert!(error.contains("needs a git repository"), "{error}");
+    assert!(!written(outside.path()) && !outside.path().join(".gitignore").exists());
+
+    let ignore = repo.checkout.join(".gitignore");
+    std::fs::write(&ignore, "*.db\n").unwrap();
+    let error = repo.fails(&["init", "--repo"]);
+    assert!(error.contains("git ignores .work/aidb/aidb.db"), "{error}");
+    assert!(!written(&repo.checkout));
+    assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "*.db\n");
+    std::fs::remove_file(&ignore).unwrap();
+
+    let servers = repo.checkout.join(".mcp.json");
+    std::fs::write(&servers, "[]").unwrap();
+    let error = repo.fails(&["init", "--repo"]);
+    assert!(error.contains("Nothing is changed"), "{error}");
+    std::fs::remove_file(&servers).unwrap();
+    assert!(!written(&repo.checkout) && !ignore.exists());
+
+    // Neither a per-user database that can't be read, nor such a committed file.
+    let history = std::fs::read(repo.per_user()).unwrap();
+    std::fs::write(repo.per_user(), "not a database").unwrap();
+    let error = repo.fails(&["init", "--repo"]);
+    assert!(error.contains("could not read"), "{error}");
+    assert!(!written(&repo.checkout) && !ignore.exists());
+    std::fs::write(repo.per_user(), history).unwrap();
+    std::fs::create_dir_all(repo.file("")).unwrap();
+    std::fs::write(repo.file("aidb.db"), "").unwrap();
+    let error = repo.fails(&["init", "--repo"]);
+    assert!(error.contains("is not a repo database"), "{error}");
+    assert!(!repo.checkout.join("CLAUDE.md").exists() && !ignore.exists());
+
+    repo.fails(&["init", "--repo", "--undo"]);
+}
+
+#[test]
+fn plain_init_keeps_the_repo_database_and_undo_leaves_it_in_place() {
+    let repo = Repo::new(false);
+    assert!(repo.run(&["init", "--repo"]).contains(NOTHING_COPIED));
+    assert!(!repo.per_user().exists());
+    repo.run(&["init"]);
+    let id = repo.decide("Use SQLite");
+    assert!(is_random_id(&id) && !repo.per_user().exists());
+    let before = repo.bytes();
+
+    let shown = repo.run(&["init", "--undo"]);
+    assert!(shown.contains(".work/aidb/: left in place"), "{shown}");
+    assert_eq!(repo.bytes(), before);
+    assert!(!repo.checkout.join("CLAUDE.md").exists());
+    // Without them git would take the local file.
+    repo.git(&["check-ignore", "-q", ".work/aidb/local.db"]);
+    assert!(repo.run(&["recall", "sqlite"]).contains(&id));
 }

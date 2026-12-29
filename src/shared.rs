@@ -12,12 +12,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
-use rusqlite::{Connection, MAIN_DB, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, MAIN_DB, OpenFlags, OptionalExtension, Params, Transaction, params};
 use serde_json::Value;
 
 use crate::event::{Change, Context, Event};
 use crate::paths;
 use crate::project::{self, Project};
+use crate::secret;
 use crate::store::{self, GUARD, Store, UNGUARD};
 
 const FOLDER: &str = ".work/aidb";
@@ -135,6 +136,197 @@ pub fn create(dir: &Path) -> Result<()> {
     mark(&db, COMMITTED_FILE)?;
     let bytes = None;
     Committed { path, bytes, db }.save()
+}
+
+/// Refuses a committed file in the checkout that can't be used.
+pub(crate) fn check(dir: &Path) -> Result<()> {
+    let file = project::top(dir).join(FOLDER).join("aidb.db");
+    if file.exists() {
+        Committed::read(&file)?;
+    }
+    Ok(())
+}
+
+/// An event that somebody wrote, as the per-user database has it.
+pub(crate) struct Original {
+    row: i64,
+    at: String,
+    recorded_at: String,
+    session: Option<String>,
+    commit: Option<String>,
+    paths: Vec<String>,
+    event: Event,
+}
+
+/// The authored events that the project of `dir` has in the per-user database at `db`, oldest
+/// first. Changes nothing there.
+pub(crate) fn history(db: &Path, dir: &Path) -> Result<Vec<Original>> {
+    if !db.exists() {
+        return Ok(Vec::new());
+    }
+    let read = || format!("could not read {}", db.display());
+    let source =
+        Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).with_context(read)?;
+    source.busy_timeout(store::PATIENCE)?;
+    ensure!(
+        !is_marked(&source).with_context(read)?,
+        "{} belongs to a repo database, so it can't be the per-user one",
+        db.display()
+    );
+    let version: i64 = source.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    ensure!(
+        version <= store::SCHEMA_VERSION,
+        "the database has version {version}, which needs a newer aidb"
+    );
+    if version == 0 {
+        return Ok(Vec::new());
+    }
+    let project = Project::find(dir)?;
+    // One view of the database, also when another session writes.
+    let source = source.unchecked_transaction()?;
+    let key = store::current_key(&source, &project.key)?;
+    // The history under the path joins the project on its next use, so it belongs to it already.
+    let mut events = source.prepare(
+        "SELECT id, at, recorded_at, session, commit_sha, paths, payload FROM event e
+         WHERE kind IN ('decision', 'note', 'correction', 'session_summary', 'session_ended')
+           AND coalesce((SELECT new_key FROM project_link WHERE old_key = e.project), e.project)
+               IN (?1, ?2)
+         ORDER BY id",
+    )?;
+    let mut events = events.query([&key, &project.path])?;
+    let mut originals = Vec::new();
+    while let Some(row) = events.next()? {
+        let id: i64 = row.get(0)?;
+        let read = || format!("could not read event #{id} of {}", db.display());
+        let paths = serde_json::from_str(&row.get::<_, String>(5)?).with_context(read)?;
+        let event = match serde_json::from_str(&row.get::<_, String>(6)?).with_context(read)? {
+            Event::SessionEnded { summary } if summary.trim().is_empty() => continue,
+            // As `append` writes it: the times of a session stay local.
+            Event::SessionEnded { summary } => Event::SessionSummary { summary },
+            event => event,
+        };
+        originals.push(Original {
+            row: id,
+            at: row.get(1)?,
+            recorded_at: row.get(2)?,
+            session: row.get(3)?,
+            commit: row.get(4)?,
+            paths,
+            event,
+        });
+    }
+    Ok(originals)
+}
+
+/// How many events of each sort were copied to a committed file.
+#[derive(Default)]
+pub(crate) struct Copied {
+    pub decisions: usize,
+    pub notes: usize,
+    pub corrections: usize,
+    pub summaries: usize,
+    /// Those with a text that names the checkout or the home folder.
+    pub local_path: usize,
+}
+
+/// Adds to the committed file the events that it doesn't have yet, in their order.
+pub(crate) fn add(store: &mut Store, originals: Vec<Original>) -> Result<Copied> {
+    let repo = store
+        .repo
+        .as_ref()
+        .context("this project has no repo database")?;
+    // The committed file is only written while this is held.
+    let tx = store::write(&mut store.db)?;
+    let mut file = Committed::read(&repo.file)?;
+    let mut ids = HashMap::new();
+    let mut copied = Copied::default();
+    let mut added = false;
+    for original in originals {
+        let id = derived_id(&original)?;
+        ids.insert(original.row, id.clone());
+        if file
+            .db
+            .prepare("SELECT 1 FROM event WHERE id = ?1")?
+            .exists([&id])?
+        {
+            continue;
+        }
+        let mut event = original.event;
+        // The rules for secrets can be newer than the event.
+        event.hide_secrets();
+        // Purged in the per-user database: its copy must say so, or a merge
+        // could prefer an older copy that still has the text.
+        let mut gone = event.clone();
+        gone.redact();
+        let purged = gone == event;
+        let payload = relink(&serde_json::to_string(&event)?, |link| {
+            let target = link.as_i64().and_then(|row| ids.get(&row));
+            Ok(target
+                .context("it names an event that is not copied")?
+                .as_str()
+                .into())
+        })
+        .with_context(|| format!("could not copy event #{}", original.row))?;
+        let paths: Vec<String> = original
+            .paths
+            .iter()
+            .filter(|path| repo.publishes(path))
+            .map(|path| secret::hide(path))
+            .collect();
+        // A session id that names a folder of this machine gets a stand-in.
+        let session = original.session.map(|session| {
+            if repo.folders_in(&session).next().is_some() {
+                short_id(fingerprint(&session))
+            } else {
+                session
+            }
+        });
+        insert(
+            &file.db,
+            params![
+                id,
+                original.at,
+                original.recorded_at,
+                session,
+                original.commit,
+                serde_json::to_string(&paths)?,
+                event.kind(),
+                payload,
+                purged
+            ],
+        )?;
+        added = true;
+        match event {
+            Event::Decision { .. } => copied.decisions += 1,
+            Event::Note { .. } => copied.notes += 1,
+            Event::Correction { .. } => copied.corrections += 1,
+            _ => copied.summaries += 1,
+        }
+        if event.texts().iter().any(|text| repo.mentions_folder(text)) {
+            copied.local_path += 1;
+        }
+    }
+    if added {
+        // A new correction can be about an event that is purged here.
+        redact(&file.db, None)?;
+        file.save()?;
+        copy(&tx, &file.db, &repo.project)?;
+        tx.commit()?;
+    }
+    Ok(copied)
+}
+
+/// Puts an event at the end of the committed file. Gives its place. The values are the id, at,
+/// recorded_at, session, commit_sha, paths, kind, payload and purged.
+fn insert(committed: &Connection, values: impl Params) -> rusqlite::Result<i64> {
+    committed.query_row(
+        "INSERT INTO event (id, seq, at, recorded_at, session, commit_sha, paths, kind, payload,
+                            purged)
+         SELECT ?1, coalesce(max(seq), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM event
+         RETURNING seq",
+        values,
+        |r| r.get(0),
+    )
 }
 
 /// The committed file, in memory. SQLite never opens the file itself, because git can replace it
@@ -501,8 +693,7 @@ impl Repo {
                 // Files outside the project only mean something on this machine.
                 let mut ctx = ctx.clone();
                 // A prefix, as in @/home/me, can make a local folder look like a path inside.
-                ctx.paths
-                    .retain(|path| paths::is_inside(path) && !self.mentions_folder(path));
+                ctx.paths.retain(|path| self.publishes(path));
                 let row = store::insert_event(tx, &ctx, event, true)?;
                 self.publish(tx, row, event)?;
                 Ok(row)
@@ -563,11 +754,8 @@ impl Repo {
                  must have an empty reason"
             );
         }
-        let seq: i64 = committed.query_row(
-            "INSERT INTO event (id, seq, at, recorded_at, session, commit_sha, paths, kind, payload,
-                                purged)
-             SELECT ?1, coalesce(max(seq), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM event
-             RETURNING seq",
+        let seq = insert(
+            committed,
             params![
                 id,
                 at,
@@ -579,7 +767,6 @@ impl Repo {
                 payload,
                 purged
             ],
-            |r| r.get(0),
         )?;
         let now = content(committed)?;
         file.save()?;
@@ -621,6 +808,11 @@ impl Repo {
         Ok(count)
     }
 
+    /// Whether a file path of an event can be committed.
+    fn publishes(&self, path: &str) -> bool {
+        paths::is_inside(path) && !self.mentions_folder(path)
+    }
+
     /// Whether text names the checkout or the home folder, which others will read then.
     pub(crate) fn mentions_folder(&self, text: &str) -> bool {
         // A folder of one name, such as /app, is also a part of other paths.
@@ -655,16 +847,41 @@ fn relink(payload: &str, link: impl Fn(&Value) -> Result<Value>) -> Result<Strin
     Ok(payload.to_string())
 }
 
-/// Eight letters and digits. The first is a letter, so that an id never reads as a number.
 fn random_id(db: &Connection) -> Result<String> {
+    let random: i64 = db.query_row("SELECT random()", [], |r| r.get(0))?;
+    Ok(short_id(random.cast_unsigned()))
+}
+
+/// The id of a copied event. It comes from what a purge doesn't change, so that every copy of
+/// one event has the same id.
+fn derived_id(original: &Original) -> Result<String> {
+    let parts = (
+        original.row,
+        &original.at,
+        &original.recorded_at,
+        &original.session,
+        &original.commit,
+    );
+    Ok(short_id(fingerprint(&serde_json::to_string(&parts)?)))
+}
+
+/// FNV-1a. Not the hasher of the standard library, because every version of aidb must give the
+/// same answer.
+fn fingerprint(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Eight letters and digits. The first is a letter, so that an id never reads as a number.
+fn short_id(mut number: u64) -> String {
     const SIGNS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-    let mut random = db.query_row("SELECT random()", [], |r| r.get::<_, i64>(0))? as u64;
     let mut id = String::new();
     for choices in [26, 36, 36, 36, 36, 36, 36, 36] {
-        id.push(char::from(SIGNS[(random % choices) as usize]));
-        random /= choices;
+        id.push(char::from(SIGNS[(number % choices) as usize]));
+        number /= choices;
     }
-    Ok(id)
+    id
 }
 
 fn remember(db: &Connection, row: i64, id: &str, seq: Option<i64>) -> Result<()> {

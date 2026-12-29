@@ -68,6 +68,42 @@ After you install a newer aidb, run `aidb init` again in each project to get its
 
 To install a newer version of aidb on Windows, first close your Claude Code sessions, because Windows can't replace a program that is running.
 
+## Keep the memory in the repository
+
+A project can keep its memory in git, so that other clones and branches have it too:
+
+```
+aidb init --repo
+```
+
+It does what `aidb init` does, and also:
+
+- creates `.work/aidb/aidb.db`, which you commit
+- copies this project's decisions, notes, corrections and session summaries there from your per-user database, which stays as it is
+- adds `.work/aidb/local.db*` and `.work/aidb/aidb.db-journal` to `.gitignore`
+
+From then on every aidb command in that checkout uses the repo database instead of the per-user one, except `recall --all`. `local.db` holds the commits, the session times and the search index, and `aidb path` shows where it is. Ids are eight letters and digits, such as `k3v9qa2m`.
+
+It works only in a git repository, and not when git ignores `.work/aidb/aidb.db`. You can run it again: it copies only what is not there yet.
+
+### What is published
+
+Everyone who can read the repository can read `aidb.db` once you push it. For each decision, note, correction and summary, it holds:
+
+- the text: titles, reasons, details and topics
+- the time, the session id and the git commit that was checked out
+- the files that it is about, as paths inside the project
+
+It holds no commits or session start and end times, and aidb writes neither your folders nor the project's address into it. Texts are kept exactly as you wrote them, so one can name a folder such as your home folder. aidb says so when you record it, and `init --repo` says how many copied entries do.
+
+Review what was copied before your first commit. `aidb purge <id> --yes` removes a text from the file, but a commit that already holds it keeps it, here and in every clone. The original of a copied text also stays in your per-user database. To remove it there too, find its number with `aidb recall --all <words>` and run `aidb -C <a folder with no repo database> purge <number> --yes`. An entry that is already purged there is copied as purged, so corrections of it are copied without their text too.
+
+### Leave it
+
+Remove `.work/aidb/aidb.db` from git, delete the `.work/aidb` folder, take the two lines out of `.gitignore` and commit. aidb then uses your per-user database again. What was recorded since you opted in is not copied back to it, and the git history still holds the committed file.
+
+`aidb init --undo` only disconnects Claude Code: it leaves `.work/aidb/` in place, so the project keeps using the repo database.
+
 ## Keep secrets out
 
 Events can't be edited later, so aidb replaces secrets with `[private]` before it saves anything:

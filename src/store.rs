@@ -15,7 +15,7 @@ use crate::event::{Change, Context, Event};
 use crate::secret;
 use crate::shared::{self, Repo};
 
-const SCHEMA_VERSION: i64 = 2;
+pub(crate) const SCHEMA_VERSION: i64 = 2;
 const SCHEMA: &str = include_str!("schema.sql");
 /// What version 2 added.
 const REMINDER: &str = include_str!("reminder.sql");
@@ -28,7 +28,7 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 pub struct Store {
     pub(crate) db: Connection,
     /// The committed file, when `db` is the local file of a repo database.
-    repo: Option<Repo>,
+    pub(crate) repo: Option<Repo>,
 }
 
 /// A decision in force that a new one might replace.
@@ -381,7 +381,7 @@ pub(crate) fn utc(at: Timestamp) -> String {
     at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-fn current_key(db: &Connection, project: &str) -> Result<String> {
+pub(crate) fn current_key(db: &Connection, project: &str) -> Result<String> {
     let key: Option<String> = db
         .prepare_cached("SELECT new_key FROM project_link WHERE old_key = ?1")?
         .query_row([project], |r| r.get(0))

@@ -69,6 +69,10 @@ enum Cmd {
         /// Take out everything that init added. The recorded history stays.
         #[arg(long)]
         undo: bool,
+        /// Also keep this project's memory in its git repository, in .work/aidb, and copy its
+        /// history there.
+        #[arg(long, conflicts_with = "undo")]
+        repo: bool,
     },
     /// Offer the tools to Claude Code. Claude Code runs this itself.
     #[command(hide = true)]
@@ -217,7 +221,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
     match cli.command {
-        Cmd::Init { undo: true } => return init::undo(&cli.dir),
+        Cmd::Init { undo: true, .. } => return init::undo(&cli.dir),
+        // Before anything is opened: the per-user database stays as it is.
+        Cmd::Init { repo: true, .. } => return init::repo(&cli.dir, &path),
         Cmd::Mcp => return mcp::serve(path),
         Cmd::Hook { event } => {
             print!("{}", hook::run(&path, event, std::io::stdin())?);

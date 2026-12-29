@@ -4,15 +4,21 @@
 //! first one is written, so a file that can't be understood stops everything.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 
-use crate::project;
+use crate::{project, shared};
 
 const START: &str = "<!-- aidb:start -->";
 const END: &str = "<!-- aidb:end -->";
 const GUIDE: &str = include_str!("guide.md");
+/// What git must not track of a repo database. The first also covers the journals of the local
+/// file and what is about to replace the committed one.
+const IGNORED: [&str; 2] = [".work/aidb/local.db*", ".work/aidb/aidb.db-journal"];
+const NEW_SESSION: &str =
+    "Start a new Claude Code session here, and approve the aidb server when it asks";
 
 /// The hooks for each Claude Code event.
 fn wanted_hooks() -> [(&'static str, Value); 4] {
@@ -40,21 +46,85 @@ fn wanted_hooks() -> [(&'static str, Value); 4] {
 }
 
 pub fn init(dir: &Path) -> Result<()> {
+    ensure_on_path()?;
+    apply(dir, true, false)?;
+    println!("{NEW_SESSION}");
+    Ok(())
+}
+
+/// Connects the project, and keeps its memory in the repository from now on. `per_user` is the
+/// database that its history is copied from, which stays as it is.
+pub fn repo(dir: &Path, per_user: &Path) -> Result<()> {
+    ensure_on_path()?;
+    // All that can refuse comes before the first write.
+    ensure_tracked(dir)?;
+    shared::check(dir)?;
+    let history = shared::history(per_user, dir)?;
+    apply(dir, true, true)?;
+    shared::create(dir)?;
+    let mut store = shared::open(per_user, dir)?;
+    let copied = shared::add(&mut store, history)?;
+    project::sync(&mut store, dir)?;
+    println!(
+        "Copied from the per-user database: decisions: {}, notes: {}, corrections: {}, session \
+         summaries: {}",
+        copied.decisions, copied.notes, copied.corrections, copied.summaries
+    );
+    if copied.local_path > 0 {
+        println!(
+            "Entries that mention a local folder path, which will be published with the \
+             committed file: {}",
+            copied.local_path
+        );
+    }
+    println!(
+        "Review them before you commit .work/aidb/aidb.db, because everyone who gets the \
+         repository can read it. Any SQLite client shows them in its event table"
+    );
+    println!("{NEW_SESSION}");
+    Ok(())
+}
+
+pub fn undo(dir: &Path) -> Result<()> {
+    apply(dir, false, false)?;
+    if shared::local_path(dir).is_some() {
+        println!(".work/aidb/: left in place, so this project still keeps its memory there");
+    }
+    Ok(())
+}
+
+fn ensure_on_path() -> Result<()> {
     ensure!(
         on_path(),
         "aidb is not on your PATH, so Claude Code can't start it. Run cargo install --path . in \
          the aidb folder first"
     );
-    apply(dir, true)?;
-    println!("Start a new Claude Code session here, and approve the aidb server when it asks");
     Ok(())
 }
 
-pub fn undo(dir: &Path) -> Result<()> {
-    apply(dir, false)
+/// Refuses when git would not track the committed file.
+fn ensure_tracked(dir: &Path) -> Result<()> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(project::top(dir))
+        .args(["check-ignore", "-q", ".work/aidb/aidb.db"])
+        .output()
+        .context("could not run git")?;
+    match out.status.code() {
+        Some(1) => Ok(()),
+        Some(0) => bail!(
+            "git ignores .work/aidb/aidb.db, so it would not be shared. Change the ignore rule \
+             first: git check-ignore -v .work/aidb/aidb.db shows it"
+        ),
+        _ => bail!(
+            "a repo database needs a git repository: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+    }
 }
 
-fn apply(dir: &Path, add: bool) -> Result<()> {
+/// Adds what connects the project, or takes it out. `repo` adds what a repo database needs.
+fn apply(dir: &Path, add: bool, repo: bool) -> Result<()> {
     let top = std::fs::canonicalize(project::top(dir))
         .with_context(|| format!("could not find the folder {}", dir.display()))?;
     let home = dirs::home_dir().and_then(|home| std::fs::canonicalize(home).ok());
@@ -67,11 +137,14 @@ fn apply(dir: &Path, add: bool) -> Result<()> {
         .into_iter()
         .find(|path| path.exists())
         .unwrap_or_else(|| top.join("CLAUDE.md"));
-    let edits = [
+    let mut edits = vec![
         Edit::json(top.join(".claude").join("settings.json"), |v| hooks(v, add))?,
         Edit::json(top.join(".mcp.json"), |v| server(v, add))?,
         Edit::text(guide, |old| guide_text(old, add))?,
     ];
+    if repo {
+        edits.push(Edit::text(top.join(".gitignore"), |old| Ok(ignore(old)))?);
+    }
     for edit in edits {
         edit.write(&top)?;
     }
@@ -232,6 +305,23 @@ fn guide_text(old: &str, add: bool) -> Result<String> {
         (false, true) => format!("{before}{newline}"),
         (false, false) => format!("{before}{newline}{newline}{after}"),
     })
+}
+
+/// Adds the lines that are not there yet.
+fn ignore(old: &str) -> String {
+    let newline = if old.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut new = old.to_owned();
+    for line in IGNORED {
+        if old.lines().any(|there| there.trim_end() == line) {
+            continue;
+        }
+        if !new.is_empty() && !new.ends_with('\n') {
+            new.push_str(newline);
+        }
+        new.push_str(line);
+        new.push_str(newline);
+    }
+    new
 }
 
 fn on_path() -> bool {
