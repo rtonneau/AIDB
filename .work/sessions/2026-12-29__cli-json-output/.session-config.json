@@ -109,10 +109,34 @@
         "ticket": "02-json-recall",
         "commit": "08e6692"
       }
+    },
+    {
+      "at": "2026-12-29T08:29:19.513Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-json-overview.md",
+        "03-implement/03-json-overview/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-json-overview"
+      }
+    },
+    {
+      "at": "2026-12-29T08:30:59.030Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/03-json-overview/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-json-overview",
+        "commit": "c0212c3"
+      }
     }
   ],
   "start_commit": "c1fa01e55ae61bf505331ab6654cf51905241904",
-  "current_phase": "ship",
+  "current_phase": "finish-pending",
   "git": {
     "branch": "feat/cli-json-output",
     "base_branch": "main",
