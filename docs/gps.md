@@ -8,6 +8,24 @@ aidb gps record < step.json
 
 It reads one JSON object from standard input. With a repo database the step is committed like a decision.
 
+## Turn it on in gps
+
+gps sends its steps by itself when the project's AIDB link is on. Run this once in the project, with `aidb` on the PATH:
+
+```
+/gps config --enable-aidb
+```
+
+It sets `aidb.enabled` in `.work/gps-config.json`. From then on gps:
+
+- pipes every step of a session to `aidb gps record`
+- commits the event files of a repo database in its own `chore(gps)` commits
+- tells the agent to run `aidb recall` before it asks questions about new work
+
+When a step can't be stored, gps prints a warning and carries on. `aidb gps import` adds the step later. To turn the link off, set `aidb.enabled` to `false`.
+
+This needs a grill-plan-ship newer than 4.3.1.
+
 ## Input
 
 ```json
