@@ -13,12 +13,12 @@ A decision MUST have a title and a reason, and MAY have a topic, files, and a de
 #### Scenario: record a decision
 
 - WHEN a decision is recorded
-- THEN it gets a number and is in force
+- THEN it gets an id and is in force
 
 #### Scenario: replace while recording
 
 - WHEN a decision is recorded as replacing an earlier one of the same project
-- THEN the earlier one is marked replaced by the new number
+- THEN the earlier one is marked replaced by the new id
 
 #### Scenario: already replaced
 

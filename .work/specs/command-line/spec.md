@@ -32,16 +32,16 @@ The aidb program SHALL offer record, recall, overview, sync, rebuild, purge, pat
 
 ### Requirement: Database location
 
-The database SHALL be aidb/aidb.db in the local data folder unless --db or AIDB_PATH names another.
+The per-user database SHALL be aidb/aidb.db in the local data folder unless --db or AIDB_PATH names another, and a project with a repo database MUST use that one instead.
 
 #### Scenario: show the path
 
 - WHEN the path command is run
-- THEN the database location is printed
+- THEN the location of the database in use is printed
 
 ### Requirement: JSON output
 
-The record, recall, sync and overview commands SHALL accept --json and then print one JSON object with schemaVersion 1, documented in docs/json.md. Renaming or removing a field MUST raise the version.
+The record, recall, sync and overview commands SHALL accept --json and then print one JSON object with schemaVersion 2, documented in docs/json.md, where every id is a string. Renaming or removing a field, or changing its type, MUST raise the version.
 
 #### Scenario: recall as JSON
 
@@ -51,7 +51,7 @@ The record, recall, sync and overview commands SHALL accept --json and then prin
 #### Scenario: record as JSON
 
 - WHEN something is recorded or corrected with --json
-- THEN it prints the new number, whether text was hidden and the related decisions
+- THEN it prints the new id, whether text was hidden and the related decisions
 
 #### Scenario: sync as JSON
 
@@ -72,3 +72,12 @@ The record, recall, sync and overview commands SHALL accept --json and then prin
 
 - WHEN a command with --json fails
 - THEN the error is text on stderr, nothing is printed on stdout and the exit code is not zero
+
+### Requirement: gps and merge commands
+
+The aidb program SHALL also offer gps record, gps import and merge.
+
+#### Scenario: merge from git
+
+- WHEN git runs merge with the three files
+- THEN the result is written over the current side's file
