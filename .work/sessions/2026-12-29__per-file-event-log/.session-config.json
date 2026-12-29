@@ -1,0 +1,75 @@
+{
+  "session_id": "2026-12-29__per-file-event-log",
+  "feature_name": "per-file-event-log",
+  "scratch_dir": ".scratch/tests/2026-12-29__per-file-event-log",
+  "created_at": "2026-12-29T13:06:48.270Z",
+  "template_version": 2,
+  "history": [
+    {
+      "at": "2026-12-29T13:06:48.270Z",
+      "event": "session_started",
+      "phase": "grill",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T13:14:04.750Z",
+      "event": "auto_started",
+      "phase": "grill",
+      "detail": {
+        "target": "finish",
+        "steps": "write:grill → plan → write:plan → ship → finish"
+      }
+    },
+    {
+      "at": "2026-12-29T13:14:08.022Z",
+      "event": "grill_written",
+      "phase": "plan-not-started",
+      "files": [
+        "01-grill/resume.md",
+        "01-grill/spec/shared-database.md",
+        "01-grill/spec/command-line.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T13:14:08.129Z",
+      "event": "plan_started",
+      "phase": "plan",
+      "files": [
+        "02-plan/plan.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T13:16:30.003Z",
+      "event": "branch_created",
+      "phase": "plan",
+      "detail": {
+        "branch": "feat/per-file-event-log",
+        "base": "main"
+      }
+    },
+    {
+      "at": "2026-12-29T13:16:30.021Z",
+      "event": "plan_written",
+      "phase": "ship",
+      "files": [
+        "02-plan/plan.md",
+        "02-plan/tickets/01-event-files.md",
+        "02-plan/tickets/02-compact.md",
+        "02-plan/tickets/03-docs.md"
+      ],
+      "detail": {
+        "tickets": 3
+      }
+    }
+  ],
+  "start_commit": "8ff99a5747687e25c30600df4e5b2a222d36775f",
+  "current_phase": "ship",
+  "git": {
+    "branch": "feat/per-file-event-log",
+    "base_branch": "main",
+    "branch_created_at": "2026-12-29T13:16:30.003Z",
+    "pr_url": null
+  }
+}
