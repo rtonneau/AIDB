@@ -743,6 +743,9 @@ fn the_files_of_a_repo_database_are_not_taken_for_a_per_user_one() {
     std::fs::copy(plain.per_user(), repo.file("aidb.db")).unwrap();
     let error = repo.fails(&["overview"]);
     assert!(error.contains("is not a repo database"), "{error}");
+    std::fs::write(repo.file("aidb.db"), "").unwrap();
+    let error = repo.fails(&["overview"]);
+    assert!(error.contains("is not a repo database"), "{error}");
 }
 
 #[test]
@@ -788,12 +791,478 @@ fn sessions_can_write_to_one_checkout_at_the_same_time() {
 }
 
 #[test]
-fn purge_is_refused_rather_than_done_by_half() {
+fn events_that_git_brings_appear_and_those_of_another_branch_disappear() {
     let repo = Repo::new(true);
-    let id = repo.decide("Use SQLite");
-    let error = repo.fails(&["purge", &id, "--yes"]);
-    assert!(error.contains("does not work in a repo database yet"));
-    assert!(repo.run(&["recall", "sqlite"]).contains("Use SQLite"));
+    let first = repo.decide("Use SQLite");
+    let clone = repo.clone();
+    let titles = |repo: &Repo| -> Vec<String> {
+        let overview = repo.json(&["overview"]);
+        let mut titles: Vec<_> = ["decisionsInForce", "notInForce", "open"]
+            .iter()
+            .flat_map(|list| overview[*list].as_array().unwrap())
+            .map(|entry| entry["title"].as_str().unwrap().to_owned())
+            .collect();
+        titles.sort();
+        titles
+    };
+    let share = |repo: &Repo| {
+        repo.git(&["add", ".work/aidb/aidb.db"]);
+        repo.commit("Share the memory");
+    };
+    assert_eq!(titles(&repo), ["Use SQLite"]);
+    let main = repo.git(&["branch", "--show-current"]);
+
+    // More events, by a pull.
+    clone.decide("Pulled");
+    share(&clone);
+    let from = clone.checkout.to_str().unwrap();
+    repo.git(&["pull", "-q", "--ff-only", from, &main]);
+    assert_eq!(titles(&repo), ["Pulled", "Use SQLite"]);
+
+    // Two branches that have the same number of events, and the same numbers.
+    repo.git(&["checkout", "-q", "-b", "left"]);
+    let left = repo.decide("Left");
+    share(&repo);
+    repo.git(&["checkout", "-q", "-b", "right", &main]);
+    assert_eq!(titles(&repo), ["Pulled", "Use SQLite"], "fewer");
+    repo.record(&["problem", "Right"]);
+    share(&repo);
+    assert_eq!(titles(&repo), ["Pulled", "Right", "Use SQLite"]);
+    repo.git(&["checkout", "-q", "left"]);
+    assert_eq!(titles(&repo), ["Left", "Pulled", "Use SQLite"], "others");
+    assert!(repo.run(&["recall", "right"]).contains("Nothing found"));
+    // What came with a branch can be corrected there, and is unknown elsewhere.
+    repo.record(&["replace", &first, "--by", &left]);
+    share(&repo);
+    repo.git(&["checkout", "-q", "right"]);
+    let error = repo.fails(&["record", "withdraw", &left, "--reason", "x"]);
+    assert!(error.contains("there is no decision or note"), "{error}");
+    let overview = repo.json(&["overview"]);
+    assert_eq!(overview["notInForce"], json!([]));
+
+    // A merge that takes the file of one side.
+    repo.git(&["checkout", "-q", &main]);
+    repo.commit("On main");
+    repo.git(&["merge", "-q", "--no-edit", "left"]);
+    assert_eq!(titles(&repo), ["Left", "Pulled", "Use SQLite"]);
+    let seen = repo.seen();
+    repo.forget_local();
+    repo.run(&["sync"]);
+    // The commits of the other branch stay known, as in the per-user database.
+    assert_eq!(repo.seen().0["notInForce"], seen.0["notInForce"]);
+}
+
+/// Changes the committed file as git would, between opening it and writing to it.
+#[test]
+fn nothing_is_recorded_on_top_of_a_file_that_git_just_changed() {
+    let repo = Repo::new(true);
+    repo.decide("Before");
+    let old = repo.bytes();
+    repo.decide("After");
+    let new = repo.bytes();
+
+    let mut store = open(&repo);
+    std::fs::write(repo.file("aidb.db"), &old).unwrap();
+    let event = aidb::event::Event::Note {
+        note_type: aidb::event::NoteType::Finding,
+        title: "Lost?".into(),
+        body: String::new(),
+        topic: None,
+    };
+    let error = store.append(&context(), &event).unwrap_err().to_string();
+    assert!(error.contains("Try again"), "{error}");
+    drop(store);
+    assert_eq!(repo.bytes(), old);
+    assert!(!repo.run(&["overview"]).contains("After"));
+    std::fs::write(repo.file("aidb.db"), &new).unwrap();
+    assert!(repo.run(&["overview"]).contains("After"));
+    repo.record(&["finding", "Now it works"]);
+}
+
+const SECRET: &str = "hunter2correcthorse";
+
+/// Records a decision with the secret in every place that a text can be in, and enough around it
+/// to fill several pages. Gives its id.
+fn record_secret(repo: &Repo) -> String {
+    let old = repo.decide("Old");
+    let title = format!("Key is {SECRET}");
+    let id = repo.record(&[
+        "decision",
+        &title,
+        "--reason",
+        SECRET,
+        "--topic",
+        SECRET,
+        "--path",
+        &format!("src/{SECRET}.rs"),
+        "--replaces",
+        &old,
+    ]);
+    for n in 0..12 {
+        repo.record(&["finding", "Filler", "--body", &format!("{n} ").repeat(400)]);
+    }
+    let body = format!("{SECRET} ").repeat(300);
+    repo.record(&["amend", &id, "--body", &body, "--reason", SECRET]);
+    repo.record(&["withdraw", &id, "--reason", SECRET]);
+    id
+}
+
+/// Whether the secret is in any file of the repo database, journals included.
+fn holds_secret(repo: &Repo) -> bool {
+    std::fs::read_dir(repo.file("")).unwrap().any(|file| {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        // Search splits text into words and can cut off how a word starts.
+        String::from_utf8_lossy(&bytes).contains(&SECRET[1..])
+    })
+}
+
+/// The ids of the purged events, by sequence.
+fn purged(repo: &Repo) -> Vec<String> {
+    column(
+        &repo.committed(),
+        "SELECT id FROM event WHERE purged = 1 ORDER BY seq",
+    )
+}
+
+#[test]
+fn a_purge_removes_the_text_from_both_files() {
+    let repo = Repo::new(true);
+    let id = record_secret(&repo);
+    assert!(holds_secret(&repo));
+    let before = repo.bytes();
+    assert!(
+        repo.fails(&["purge", &id])
+            .contains(&format!("the text of #{id}"))
+    );
+    assert_eq!(repo.bytes(), before);
+
+    let answer = repo.run(&["purge", &format!("#{id}"), "--yes"]);
+    assert!(answer.starts_with("Removed the text of 3 events\n"));
+    assert!(answer.contains("The git history still holds the text"));
+    assert!(!holds_secret(&repo));
+    assert_eq!(purged(&repo).len(), 3);
+    let overview = repo.json(&["overview"]);
+    let decisions = overview["notInForce"].as_array().unwrap();
+    assert_eq!(decisions[0]["title"], "[purged]");
+    assert_eq!(decisions[0]["status"], "withdrawn");
+    assert_eq!(decisions[1]["replacedBy"]["id"], id, "how events relate");
+    assert_eq!(overview["events"]["count"], 15);
+
+    let db = repo.committed();
+    assert!(db.execute("DELETE FROM event", []).is_err());
+    let paths = "SELECT DISTINCT paths FROM event WHERE purged = 1";
+    assert_eq!(column::<String>(&db, paths), ["[]"]);
+    drop(db);
+    let seen = repo.seen();
+    repo.run(&["rebuild"]);
+    assert_eq!(repo.seen(), seen);
+    repo.forget_local();
+    assert_eq!(repo.seen(), seen);
+    // It can be done again, and does nothing to other events.
+    repo.run(&["purge", &id, "--yes"]);
+    assert_eq!(repo.seen(), seen);
+    assert!(
+        repo.fails(&["purge", "zzzzzzzz", "--yes"])
+            .contains("#zzzzzzzz")
+    );
+}
+
+#[test]
+fn a_purge_pulled_from_git_removes_the_text_here_too() {
+    let repo = Repo::new(true);
+    let id = record_secret(&repo);
+    let clone = repo.clone();
+    clone.run(&["overview"]);
+    assert!(holds_secret(&clone));
+    let ids = "SELECT id FROM event ORDER BY seq";
+    let before = column::<String>(&repo.committed(), ids);
+    repo.run(&["purge", &id, "--yes"]);
+    assert_eq!(column::<String>(&repo.committed(), ids), before);
+    repo.git(&["commit", "-q", "-a", "-m", "Purge"]);
+
+    // Another program reads the local file, so its journal can't be emptied yet.
+    let reader = Connection::open(clone.file("local.db")).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM event;")
+        .unwrap();
+    clone.git(&["pull", "-q", "--ff-only", repo.checkout.to_str().unwrap()]);
+    let committed = clone.bytes();
+    let (ok, shown, warning) = clone.try_run(&["recall", "purged"], "");
+    assert!(ok && shown.contains(&format!("#{id} [purged]")), "{shown}");
+    assert!(warning.contains("another program is reading it"));
+    assert!(holds_secret(&clone));
+    drop(reader);
+    let (_, _, warning) = clone.try_run(&["overview"], "");
+    assert_eq!(warning, "");
+    assert!(!holds_secret(&clone));
+    assert_eq!(clone.bytes(), committed, "nothing to redact again");
+    assert_eq!(clone.seen().0["notInForce"], repo.seen().0["notInForce"]);
+}
+
+#[test]
+fn sessions_can_start_at_the_same_time_after_a_purge_is_pulled() {
+    let repo = Repo::new(true);
+    let id = record_secret(&repo);
+    let clone = repo.clone();
+    clone.run(&["overview"]);
+    repo.run(&["purge", &id, "--yes"]);
+    repo.git(&["commit", "-q", "-a", "-m", "Purge"]);
+    clone.git(&["pull", "-q", "--ff-only", repo.checkout.to_str().unwrap()]);
+    std::thread::scope(|s| {
+        for t in 0..6 {
+            let clone = &clone;
+            s.spawn(move || clone.decide(&format!("Session {t}")));
+        }
+    });
+    let overview = clone.json(&["overview"]);
+    assert_eq!(overview["decisionsInForce"].as_array().unwrap().len(), 6);
+    assert!(!holds_secret(&clone));
+}
+
+#[test]
+fn a_correction_of_a_purged_event_that_arrives_later_is_redacted() {
+    let repo = Repo::new(true);
+    let id = repo.decide(&format!("Key is {SECRET}"));
+    // Somebody can write this without having purged anything.
+    let other = repo.decide("[purged]");
+    repo.record(&["amend", &other, "--body", "Kept"]);
+    repo.run(&["purge", &id, "--yes"]);
+    assert_eq!(purged(&repo), [id.as_str()]);
+
+    let amend = |target: &str| {
+        json!({ "kind": "correction", "target": target, "reason": SECRET, "change":
+            { "action": "amend", "title": SECRET, "body": SECRET.repeat(400), "topic": SECRET } })
+    };
+    let withdraw = json!({ "kind": "correction", "target": id, "reason": SECRET, "change":
+        { "action": "replaced_by", "by": other } });
+    let db = repo.committed();
+    put(&db, 4, "late0001", "correction", amend(&id));
+    put(&db, 5, "late0002", "correction", withdraw);
+    drop(db);
+    assert!(holds_secret(&repo));
+
+    let overview = repo.json(&["overview"]);
+    assert!(!holds_secret(&repo));
+    assert_eq!(purged(&repo), [id.as_str(), "late0001", "late0002"]);
+    let old = &overview["notInForce"][0];
+    assert_eq!(old["title"], "[purged]");
+    assert_eq!(old["replacedBy"]["id"], other, "the links are kept");
+    let found = repo.json(&["recall", "kept"]);
+    assert_eq!(found["decisions"][0]["id"], other);
+    // Nothing is left to do.
+    let before = repo.bytes();
+    repo.run(&["overview"]);
+    assert_eq!(repo.bytes(), before);
+}
+
+#[test]
+fn text_about_a_purged_event_is_refused_and_its_status_can_still_change() {
+    let repo = Repo::new(true);
+    let id = repo.record(&["problem", SECRET]);
+    repo.run(&["purge", &id, "--yes"]);
+    let before = repo.bytes();
+    for args in [
+        &["amend", &id, "--title", "x"][..],
+        &["amend", &id, "--path", "src"],
+        &["resolve", &id, "--reason", "Rotated"],
+    ] {
+        let error = repo.fails(&[&["record"], args].concat());
+        assert!(error.contains(&format!("the text of #{id} was purged")));
+    }
+    assert_eq!(repo.bytes(), before);
+    let fix = repo.record(&["resolve", &id, "--reason", ""]);
+    assert_eq!(repo.json(&["overview"])["open"], json!([]));
+    assert_eq!(purged(&repo), [id, fix]);
+}
+
+/// Opens the repo database in this process, where a test can act between two steps.
+fn open(repo: &Repo) -> aidb::store::Store {
+    aidb::shared::open(&repo.per_user(), &repo.checkout).unwrap()
+}
+
+fn context() -> aidb::event::Context {
+    aidb::event::Context {
+        project: "github.com/some-owner/some-app".into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_purge_that_stops_halfway_changes_nothing_or_is_finished_on_the_next_use() {
+    let repo = Repo::new(true);
+    let id = record_secret(&repo);
+    let locals = ["local.db", "local.db-wal", "local.db-shm"];
+    let read = |name: &str| std::fs::read(repo.file(name)).ok();
+    let before = repo.bytes();
+    let old = locals.map(read);
+    assert!(old[1].is_none(), "no session is open");
+
+    // It can't write the new file, so neither file changes.
+    let mut store = open(&repo);
+    let blocked = repo.file(&format!("local.db-{}.new", std::process::id()));
+    std::fs::create_dir(&blocked).unwrap();
+    let row = store.resolve(&id.parse().unwrap()).unwrap();
+    let error = store.purge(row).unwrap_err().to_string();
+    assert!(error.contains("could not write"), "{error}");
+    drop(store);
+    std::fs::remove_dir(&blocked).unwrap();
+    assert_eq!(repo.bytes(), before);
+    assert!(repo.run(&["recall", SECRET]).contains(&id));
+
+    // It stops after the committed file, which has no trace of the text by then.
+    repo.run(&["purge", &id, "--yes"]);
+    let after = repo.bytes();
+    assert!(!String::from_utf8_lossy(&after).contains(&SECRET[1..]));
+    repo.forget_local();
+    std::fs::write(repo.file("local.db"), old[0].as_ref().unwrap()).unwrap();
+    // And another session stopped before it renamed what it wrote.
+    std::fs::write(repo.file("local.db-1.new"), &before).unwrap();
+    assert!(holds_secret(&repo));
+    repo.run(&["overview"]);
+    assert!(!holds_secret(&repo));
+    assert!(!repo.file("local.db-1.new").exists());
+    assert_eq!(repo.bytes(), after);
+}
+
+#[test]
+fn a_leftover_journal_is_not_applied_to_a_file_that_git_put_there() {
+    let repo = Repo::new(true);
+    repo.decide("Use SQLite");
+    let swapped = repo.bytes();
+    let id = repo.decide("Use files");
+    let db = repo.committed();
+    // Without waiting for the disk, the journal is complete from its first page on.
+    db.execute_batch(
+        "PRAGMA synchronous = OFF; BEGIN; DROP TRIGGER event_no_update;
+         UPDATE event SET payload = 'half';",
+    )
+    .unwrap();
+    let journal = std::fs::read(repo.file("aidb.db-journal")).unwrap();
+    db.execute_batch("ROLLBACK").unwrap();
+    drop(db);
+    let leave = |dir: &Path| {
+        std::fs::write(dir.join("aidb.db"), &swapped).unwrap();
+        std::fs::write(dir.join("aidb.db-journal"), &journal).unwrap();
+    };
+    // SQLite itself changes the file, so the journal is a real one.
+    let elsewhere = tempfile::tempdir().unwrap();
+    leave(elsewhere.path());
+    let file = elsewhere.path().join("aidb.db");
+    let _ = Connection::open(&file)
+        .unwrap()
+        .query_row("SELECT count(*) FROM event", [], |r| r.get::<_, i64>(0));
+    assert_ne!(std::fs::read(&file).unwrap(), swapped);
+
+    leave(&repo.file(""));
+    for args in [
+        &["overview"][..],
+        &["record", "finding", "x"],
+        &["purge", &id, "--yes"],
+    ] {
+        let error = repo.fails(args);
+        assert!(error.contains("delete the journal"), "{error}");
+        assert_eq!(repo.bytes(), swapped);
+    }
+    assert!(repo.file("aidb.db-journal").exists());
+    std::fs::remove_file(repo.file("aidb.db-journal")).unwrap();
+    let overview = repo.run(&["overview"]);
+    assert!(overview.contains("Use SQLite") && !overview.contains("Use files"));
+}
+
+#[test]
+fn a_committed_file_that_another_program_put_in_wal_mode_still_works() {
+    let repo = Repo::new(true);
+    repo.decide("Use SQLite");
+    let db = repo.committed();
+    db.pragma_update(None, "journal_mode", "WAL").unwrap();
+    db.close().unwrap();
+    assert_eq!(repo.bytes()[18..20], [2, 2]);
+    repo.decide("Use files");
+    assert_eq!(repo.bytes()[18..20], [1, 1]);
+    let overview = repo.json(&["overview"]);
+    assert_eq!(overview["decisionsInForce"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_program_that_has_the_committed_file_open_for_a_moment_is_waited_for() {
+    let repo = Repo::new(true);
+    repo.decide("Use SQLite");
+    let db = repo.committed();
+    // Only then is the file really open.
+    assert_eq!(column::<i64>(&db, "SELECT seq FROM event"), [1]);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            drop(db);
+        });
+        repo.decide("Use files");
+    });
+    let seqs = "SELECT seq FROM event ORDER BY seq";
+    assert_eq!(column::<i64>(&repo.committed(), seqs), [1, 2]);
+}
+
+#[test]
+fn a_command_goes_on_when_another_session_reads_what_git_brought() {
+    use aidb::event::{Change, Event};
+    let repo = Repo::new(true);
+    repo.decide("Use SQLite");
+    let id = repo.decide("Use files");
+    let gone = repo.decide("Gone soon");
+    let mut store = open(&repo);
+    let row = |id: &str| store.resolve(&id.parse().unwrap()).unwrap();
+    let (kept, lost) = (row(&id), row(&gone));
+
+    // Git brings an event that is replayed before those, and takes one away.
+    let db = repo.committed();
+    let note = json!({ "kind": "note", "note_type": "problem", "title": "Older", "body": "",
+        "topic": null });
+    put(&db, 1, "aaaaaaaa", "note", note);
+    db.execute_batch("DROP TRIGGER event_no_delete;").unwrap();
+    db.execute("DELETE FROM event WHERE id = ?1", [&gone])
+        .unwrap();
+    drop(db);
+    assert!(repo.run(&["overview"]).contains("Older"));
+
+    let withdraw = |target| Event::Correction {
+        target,
+        change: Change::Withdraw,
+        reason: "Test".into(),
+    };
+    let done = store.record(&context(), &withdraw(kept)).unwrap();
+    assert!(is_random_id(&done.id));
+    assert_eq!(store.name(kept).unwrap(), id);
+    let before = repo.bytes();
+    let error = store.record(&context(), &withdraw(lost)).unwrap_err();
+    assert!(error.to_string().contains("is gone"), "{error}");
+    assert_eq!(repo.bytes(), before);
+    drop(store);
+
+    let overview = repo.json(&["overview"]);
+    assert_eq!(overview["notInForce"][0]["id"], id);
+    let replayed = "SELECT s.id FROM stable_id s WHERE s.seq IS NOT NULL ORDER BY s.turn LIMIT 2";
+    let local = Connection::open(repo.file("local.db")).unwrap();
+    assert_eq!(column::<String>(&local, replayed)[0], "aaaaaaaa");
+    drop(local);
+    repo.run(&["rebuild"]);
+    assert_eq!(repo.json(&["overview"]), overview);
+}
+
+#[test]
+fn a_commit_or_a_session_in_a_repo_database_can_not_be_purged() {
+    let repo = Repo::new(true);
+    repo.decide("Use SQLite");
+    let start = repo.record(&["session-start", "--session", "s1"]);
+    let before = repo.bytes();
+    let commit = repo.git(&["rev-parse", "--short=12", "HEAD"]);
+    let error = repo.fails(&["purge", &commit, "--yes"]);
+    assert!(
+        error.contains("is a commit. Its text is in git, where aidb would read it again"),
+        "{error}"
+    );
+    let error = repo.fails(&["purge", &start, "--yes"]);
+    assert!(error.contains("has no text to purge"), "{error}");
+    assert_eq!(repo.bytes(), before);
+    assert!(repo.run(&["recall", "commit"]).contains("First commit"));
 }
 
 #[test]

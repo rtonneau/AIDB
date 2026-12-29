@@ -22,6 +22,9 @@ const REMINDER: &str = include_str!("reminder.sql");
 pub(crate) const GUARD: &str = include_str!("guard.sql");
 pub(crate) const UNGUARD: &str = "DROP TRIGGER event_no_update; DROP TRIGGER event_no_delete;";
 
+/// How long to wait for another program that uses the database.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
+
 pub struct Store {
     pub(crate) db: Connection,
     /// The committed file, when `db` is the local file of a repo database.
@@ -70,7 +73,7 @@ impl Store {
         }
         let db =
             Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
-        db.busy_timeout(Duration::from_secs(10))?;
+        db.busy_timeout(PATIENCE)?;
         // Before anything is changed: WAL mode would already convert the committed file.
         ensure!(
             repo.is_some() || !shared::is_marked(&db)?,
@@ -139,10 +142,22 @@ impl Store {
 
     /// Adds one event and updates the state in the same transaction.
     pub fn append(&mut self, ctx: &Context, event: &Event) -> Result<i64> {
-        let tx = write(&mut self.db)?;
-        let id = append(&tx, self.repo.as_ref(), ctx, event)?;
+        self.append_then(ctx, event, |_, row| Ok(row))
+    }
+
+    /// Adds one event, and reads what `then` asks for before another session can change anything.
+    pub(crate) fn append_then<T>(
+        &mut self,
+        ctx: &Context,
+        event: &Event,
+        then: impl FnOnce(&Self, i64) -> Result<T>,
+    ) -> Result<T> {
+        // `then` reads through the same connection, so it is in this transaction.
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        let row = append(&tx, self.repo.as_ref(), ctx, event)?;
+        let answer = then(self, row)?;
         tx.commit()?;
-        Ok(id)
+        Ok(answer)
     }
 
     /// Adds the commits that the project doesn't have yet. Returns how many.
@@ -206,47 +221,41 @@ impl Store {
 
     /// Removes the text of an event, and of its corrections, from the database.
     pub fn purge(&mut self, id: i64) -> Result<usize> {
-        // Purging only the local file would leave the text in the committed one.
-        ensure!(
-            self.repo.is_none(),
-            "purge does not work in a repo database yet"
-        );
         let tx = write(&mut self.db)?;
-        let targets: Vec<(i64, String)> = tx
-            .prepare(
-                "SELECT id, payload FROM event WHERE id = ?1
-                 OR (kind = 'correction' AND json_extract(payload, '$.target') = ?1)",
-            )?
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        ensure!(
-            targets.iter().any(|(target, _)| *target == id),
-            "there is no event #{id}"
-        );
-        tx.execute_batch(UNGUARD)?;
-        for (target, payload) in &targets {
-            let mut event: Event = serde_json::from_str(payload)?;
-            event.redact();
-            tx.execute(
-                "UPDATE event SET payload = ?2, paths = '[]' WHERE id = ?1",
-                params![target, serde_json::to_string(&event)?],
-            )?;
-        }
-        tx.execute_batch(GUARD)?;
-        rebuild(&tx, false)?;
+        let count = match &self.repo {
+            Some(repo) => repo.purge(&tx, id)?,
+            None => purge(&tx, id)?,
+        };
         tx.commit()?;
-        // Search segments and free pages can still hold the old text.
-        self.db
-            .execute_batch("INSERT INTO entry_text(entry_text) VALUES ('optimize'); VACUUM;")?;
-        let busy: i64 = self
-            .db
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        let done = match &self.repo {
+            Some(_) => shared::scrub(self, PATIENCE)?,
+            None => self.scrub()?,
+        };
         ensure!(
-            busy == 0,
+            done,
             "the text is removed, but another program is reading the database, so a copy may \
              remain on disk. Close it and run the purge again"
         );
-        Ok(targets.len())
+        Ok(count)
+    }
+
+    /// Removes what is left on disk of deleted text. Gives false when another program is in the
+    /// way.
+    pub(crate) fn scrub(&self) -> Result<bool> {
+        // Search segments and free pages can still hold it, and so can the WAL.
+        let done = self
+            .db
+            .execute_batch("INSERT INTO entry_text(entry_text) VALUES ('optimize'); VACUUM;")
+            .and_then(|()| {
+                self.db
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+            });
+        match done {
+            Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(false),
+            busy => Ok(busy? == 0),
+        }
     }
 
     /// The key that the project's history is stored under now.
@@ -315,6 +324,33 @@ pub(crate) fn insert_event(
     Ok(id)
 }
 
+/// Removes the text of an event and of its corrections from the per-user database.
+fn purge(tx: &Transaction, id: i64) -> Result<usize> {
+    let targets: Vec<(i64, String)> = tx
+        .prepare(
+            "SELECT id, payload FROM event WHERE id = ?1
+             OR (kind = 'correction' AND json_extract(payload, '$.target') = ?1)",
+        )?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    ensure!(
+        targets.iter().any(|(target, _)| *target == id),
+        "there is no event #{id}"
+    );
+    tx.execute_batch(UNGUARD)?;
+    for (target, payload) in &targets {
+        let mut event: Event = serde_json::from_str(payload)?;
+        event.redact();
+        tx.execute(
+            "UPDATE event SET payload = ?2, paths = '[]' WHERE id = ?1",
+            params![target, serde_json::to_string(&event)?],
+        )?;
+    }
+    tx.execute_batch(GUARD)?;
+    rebuild(tx, false)?;
+    Ok(targets.len())
+}
+
 /// How people see a row number: as it is, or as the stable id in a repo database.
 fn name(db: &Connection, in_repo: bool, row: i64) -> rusqlite::Result<String> {
     if in_repo {
@@ -331,7 +367,7 @@ fn use_wal(db: &Connection) -> Result<()> {
         match db.pragma_update(None, "journal_mode", "WAL") {
             Err(e)
                 if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
-                    && started.elapsed() < Duration::from_secs(10) =>
+                    && started.elapsed() < PATIENCE =>
             {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -369,7 +405,10 @@ fn check_target(db: &Connection, project: &str, event: &Event, in_repo: bool) ->
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let name = |row| name(db, in_repo, row);
+    let name = |row| {
+        name(db, in_repo, row)
+            .context("the decision or note is gone, because git changed the committed file")
+    };
     let target = name(row)?;
     let Some((owner, kind, note_type, replaced_by)) = found else {
         bail!("there is no decision or note #{target}");
@@ -423,7 +462,11 @@ pub(crate) fn rebuild(tx: &Connection, in_repo: bool) -> Result<usize> {
         "DELETE FROM entry; DELETE FROM session; DELETE FROM project_link; DELETE FROM entry_text;",
     )?;
     let ids: Vec<i64> = tx
-        .prepare("SELECT id FROM event ORDER BY id")?
+        .prepare(if in_repo {
+            "SELECT event FROM stable_id ORDER BY turn"
+        } else {
+            "SELECT id FROM event ORDER BY id"
+        })?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for id in &ids {

@@ -216,6 +216,8 @@ impl Server {
             }
         };
         let target = store.resolve(&input.id)?;
+        // Before it is recorded, because git can take the target away after that.
+        let id = store.name(target)?;
         let ctx = Context {
             project,
             commit: project::head(&self.dir),
@@ -228,7 +230,6 @@ impl Server {
             reason: input.reason,
         };
         let recorded = store.record(&ctx, &event)?;
-        let id = store.name(target)?;
         Ok(format!("Corrected #{id}{}", recorded.warning()))
     }
 

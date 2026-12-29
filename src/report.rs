@@ -122,15 +122,17 @@ pub struct PathState {
 impl Store {
     /// Records an event, and points at decisions that it might replace.
     pub fn record(&mut self, ctx: &Context, event: &Event) -> Result<Recorded> {
-        let id = self.append(ctx, event)?;
+        let (id, related) = self.append_then(ctx, event, |store, row| {
+            let related = match event {
+                Event::Decision { replaces: None, .. } => store.related(row, 3)?,
+                _ => Vec::new(),
+            };
+            Ok((store.name(row)?, related))
+        })?;
         let mut clean = event.clone();
         clean.hide_secrets();
-        let related = match event {
-            Event::Decision { replaces: None, .. } => self.related(id, 3)?,
-            _ => Vec::new(),
-        };
         Ok(Recorded {
-            id: self.name(id)?,
+            id,
             hidden: clean != *event,
             local_path: self.mentions_folder(&mut clean),
             related,

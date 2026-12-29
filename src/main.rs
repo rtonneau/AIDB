@@ -301,6 +301,12 @@ fn main() -> Result<()> {
                 store.name(id)?
             );
             println!("Removed the text of {} events", store.purge(id)?);
+            if shared::local_path(&cli.dir).is_some() {
+                println!(
+                    "Commit .work/aidb/aidb.db to share this. The git history still holds the \
+                     text if it was committed before, here and in every clone"
+                );
+            }
         }
         Cmd::Init { .. } => {
             init::init(&cli.dir)?;
