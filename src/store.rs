@@ -111,6 +111,7 @@ impl Store {
                 tx.execute_batch(SPECS)?;
                 if self.repo.is_some() {
                     tx.execute_batch(shared::LOCAL)?;
+                    tx.execute_batch(shared::LOCAL_SPECS)?;
                     shared::mark(&tx)?;
                 }
                 tx.execute_batch(GUARD)?;
@@ -121,6 +122,9 @@ impl Store {
                     if version < added_in {
                         tx.execute_batch(sql)?;
                     }
+                }
+                if self.repo.is_some() {
+                    tx.execute_batch(shared::LOCAL_SPECS)?;
                 }
                 rebuild(&tx, self.repo.is_some())?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -211,6 +215,21 @@ impl Store {
         id: &str,
     ) -> Result<i64> {
         append(tx, self.repo.as_ref(), ctx, event, Some(id))
+    }
+
+    /// Adds one of several events in the same way. The event files of a repo database get all of
+    /// them at once, from `Repo::publish`.
+    pub(crate) fn insert_derived(
+        &self,
+        tx: &Transaction,
+        ctx: &Context,
+        event: &Event,
+        id: &str,
+    ) -> Result<i64> {
+        match &self.repo {
+            Some(repo) => repo.insert(tx, ctx, event, Some(id)),
+            None => insert_event(tx, ctx, event, false, Some(id)),
+        }
     }
 
     /// Adds the commits that the project doesn't have yet. Returns how many.
@@ -434,7 +453,8 @@ pub(crate) fn insert_event(
         serde_json::to_string(&paths)?,
         event.kind(),
         serde_json::to_string(&event)?,
-        derived,
+        // A repo database has it as the stable id.
+        derived.filter(|_| !in_repo),
     ])?;
     let id = tx.last_insert_rowid();
     apply(tx, id)?;

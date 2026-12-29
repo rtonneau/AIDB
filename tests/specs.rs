@@ -646,13 +646,53 @@ fn a_purged_version_does_not_come_back_through_a_rename_whose_old_name_is_used_a
     assert_eq!(repo.events(), events);
 }
 
-#[test]
-fn two_projects_that_became_one_are_left_with_one_version() {
+/// Stores A, and then its text under the name B with another text for A.
+fn renamed_with_the_old_name_in_use() -> (Repo, Value) {
     let repo = Repo::new();
-    let specs = cart(&[("Add", "One")]);
+    repo.send(&cart(&[("A", "One")]));
+    let specs = renamed(cart(&[("A", "New"), ("B", "One")]), &[("A", "B")]);
+    repo.send(&specs);
+    (repo, specs)
+}
+
+/// Sends specs that name a rename again, which only adds B with this text.
+fn adds_only_b(repo: &Repo, specs: &Value, text: &str) {
+    let before = repo.versions();
+    let answer = repo.send(specs);
+    let want = "Requirements: 1 added, 0 changed, 0 removed";
+    assert!(answer.contains(want), "{answer}");
+    let after = repo.versions();
+    let b = json!(["cart", "B", text, "in force", null]);
+    assert_eq!(after, [&before[..], &[b]].concat());
+    assert!(after.contains(&json!(["cart", "A", "New", "in force", null])));
+    assert_eq!(repo.send(specs), SAME);
+}
+
+#[test]
+fn a_rename_is_not_made_twice_when_the_new_name_was_removed_since() {
+    let (repo, specs) = renamed_with_the_old_name_in_use();
+    repo.send(&cart(&[("A", "New")]));
+    adds_only_b(&repo, &specs, "One");
+}
+
+#[test]
+fn a_rename_is_not_made_twice_when_the_new_name_was_purged_and_has_another_text() {
+    let (repo, _) = renamed_with_the_old_name_in_use();
+    let id = rows(
+        &repo.db(),
+        "SELECT json_array(id) FROM requirements WHERE name = 'B'",
+    );
+    repo.run(&["purge", &id[0][0].to_string(), "--yes"]);
+    let specs = renamed(cart(&[("A", "New"), ("B", "Changed")]), &[("A", "B")]);
+    adds_only_b(&repo, &specs, "Changed");
+}
+
+/// The first project stored "One" for Add. The second one stored "Two" for it, and Drop.
+fn two_projects_that_became_one() -> Repo {
+    let repo = Repo::new();
     // Without a remote, the history is stored under the path of the checkout.
     repo.git(&["remote", "remove", "origin"]);
-    repo.send(&specs);
+    repo.send(&cart(&[("Add", "One")]));
     let remote = format!("https://{PROJECT}.git");
     let other = Repo::new();
     let mut elsewhere = Command::new(env!("CARGO_BIN_EXE_aidb"));
@@ -670,6 +710,13 @@ fn two_projects_that_became_one_are_left_with_one_version() {
     assert!(child.wait().unwrap().success());
 
     repo.git(&["remote", "add", "origin", &remote]);
+    repo
+}
+
+#[test]
+fn two_projects_that_became_one_are_left_with_one_version() {
+    let repo = two_projects_that_became_one();
+    let specs = cart(&[("Add", "One")]);
     assert!(repo.send(&specs).contains("0 added, 1 changed, 1 removed"));
     let one: i64 = repo.id_of("One").parse().unwrap();
     assert_eq!(
@@ -682,6 +729,25 @@ fn two_projects_that_became_one_are_left_with_one_version() {
     );
     assert_eq!(repo.capabilities().len(), 1);
     assert_eq!(repo.send(&specs), SAME);
+}
+
+// scenario: gps-activity/purged version
+#[test]
+fn a_purged_version_does_not_come_back_while_another_one_is_in_force() {
+    // The purged version is the older one, and then the newer one.
+    for (purged, other) in [("One", "Two"), ("Two", "One")] {
+        let repo = two_projects_that_became_one();
+        repo.run(&["purge", &repo.id_of(purged), "--yes"]);
+        let specs = cart(&[("Add", purged), ("Drop", "Three")]);
+        let answer = repo.send(&specs);
+        let want = "Requirements: 0 added, 0 changed, 1 removed";
+        assert!(answer.contains(want), "{answer}");
+        let versions = repo.versions();
+        assert_eq!(versions.len(), 3);
+        assert!(versions.contains(&json!(["cart", "Add", other, "withdrawn", null])));
+        assert_eq!(repo.send(&specs), SAME);
+        assert_eq!(repo.versions(), versions);
+    }
 }
 
 #[test]
@@ -778,20 +844,6 @@ fn recall_lists_requirements_apart_and_the_ones_in_force_first() {
     assert_eq!(found["others"], json!([]));
 }
 
-#[test]
-fn a_repo_database_does_not_hold_specs_yet() {
-    let repo = Repo::new();
-    aidb::shared::create(&repo.checkout).unwrap();
-    let error = repo.fails(&cart(&[("Add", "One")]).to_string());
-    assert!(
-        error.contains("events are not kept in event files"),
-        "{error}"
-    );
-    assert!(!repo.checkout.join(".work/aidb/events").exists());
-    let events = "SELECT json_array(kind) FROM event WHERE kind <> 'commit'";
-    assert!(rows(&Connection::open(repo.local()).unwrap(), events).is_empty());
-}
-
 /// Makes a database as aidb 0.4.0 left it.
 fn to_version_3(db: &Path) {
     Connection::open(db)
@@ -864,10 +916,27 @@ fn a_database_of_version_0_4_is_upgraded_and_shows_the_same_entries() {
         } else {
             assert_eq!(version(&backup), 3);
             assert_eq!(entries(&backup), before);
-            repo.send(&cart(&[("Add", "One")]));
-            assert_eq!(repo.versions().len(), 1);
-            assert_eq!(repo.capabilities().len(), 1);
         }
+        // The views are there, with the ids that people see.
+        repo.send(&cart(&[("Add", "One")]));
+        repo.send(&cart(&[("Add", "Two")]));
+        let db = Connection::open(&db).unwrap();
+        let ids = rows(&db, "SELECT json_array(id) FROM history WHERE body = 'Two'");
+        assert_eq!(ids[0][0].is_string(), shared);
+        assert_eq!(
+            rows(
+                &db,
+                "SELECT json_array(text, replaced_by) FROM requirements ORDER BY text"
+            ),
+            [json!(["One", ids[0][0]]), json!(["Two", null])]
+        );
+        assert_eq!(
+            rows(
+                &db,
+                "SELECT json_array(capability, title, purpose, requirements) FROM specs"
+            ),
+            [json!(["cart", "A title", "A purpose", 1])]
+        );
     }
 }
 

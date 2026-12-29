@@ -228,6 +228,58 @@ impl Repo {
             .to_owned()
     }
 
+    fn format(&self) -> String {
+        std::fs::read_to_string(self.file("format")).unwrap()
+    }
+
+    /// Sends the living specs: one capability, `cart`, with these requirements.
+    fn try_send(&self, requirements: &[(&str, &str)], session: Option<&str>) -> (bool, String) {
+        let specs = specs(requirements, session).to_string();
+        let (ok, out, error) = self.try_run(&["gps", "record-specs"], &specs);
+        (ok, if ok { out } else { error })
+    }
+
+    fn send(&self, requirements: &[(&str, &str)]) -> String {
+        let (ok, answer) = self.try_send(requirements, None);
+        assert!(ok, "{answer}");
+        answer
+    }
+
+    /// The versions of the requirements as the view shows them, by name and text: id, name, text,
+    /// status, why, and the version that replaced it.
+    fn versions(&self) -> Vec<[Option<String>; 6]> {
+        self.run(&["overview"]);
+        let local = Connection::open(self.file("local.db")).unwrap();
+        local
+            .prepare(
+                "SELECT id, name, text, status, status_note, replaced_by FROM requirements
+                 ORDER BY name, text, status, id",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok([
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ])
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// The id and the text of every version in force of the requirement with this name.
+    fn in_force(&self, name: &str) -> Vec<(String, String)> {
+        let versions = self.versions().into_iter();
+        versions
+            .filter(|v| v[1].as_deref() == Some(name) && v[3].as_deref() == Some("in force"))
+            .map(|[id, _, text, ..]| (id.unwrap(), text.unwrap()))
+            .collect()
+    }
+
     /// What a person sees. Entries of the same second are sorted, because a commit and a decision
     /// have no order between them.
     fn seen(&self) -> (Value, Value) {
@@ -257,6 +309,18 @@ fn column<T: rusqlite::types::FromSql>(db: &Connection, sql: &str) -> Vec<T> {
         .collect::<Result<_, _>>()
         .unwrap()
 }
+
+/// The input of `gps record-specs` for one capability.
+fn specs(requirements: &[(&str, &str)], session: Option<&str>) -> Value {
+    let requirements: Vec<_> = requirements
+        .iter()
+        .map(|(name, text)| json!({ "name": name, "text": text }))
+        .collect();
+    json!({ "schemaVersion": 1, "session": session, "specs": [{ "capability": "cart",
+        "title": "Cart", "purpose": "Hold what is bought", "requirements": requirements }] })
+}
+
+const STORED: &str = "The specs were already stored\n";
 
 fn is_random_id(id: &str) -> bool {
     id.len() == 8
@@ -1045,7 +1109,7 @@ fn event_files_of_a_newer_version_are_refused_and_left_alone() {
     repo.put("a0000000", &[line("a0000001", T1, decision("A", None))]);
     let before = repo.files();
     for (format, why) in [
-        ("2\n", "has version 2, which needs a newer aidb"),
+        ("3\n", "has version 3, which needs a newer aidb"),
         ("", "holds no version"),
         ("0", "holds no version"),
         ("<<<<<<< HEAD\n1\n", "holds no version"),
@@ -1064,8 +1128,14 @@ fn event_files_of_a_newer_version_are_refused_and_left_alone() {
     assert_eq!(repo.files(), before);
     assert!(!repo.file("local.db").exists() && !repo.per_user().exists());
     assert!(!repo.checkout.join("CLAUDE.md").exists());
-    std::fs::write(repo.file("format"), "1\r\n").unwrap();
-    assert_eq!(titles_in_force(&repo), ["A"]);
+    for format in ["1\r\n", "2\n"] {
+        std::fs::write(repo.file("format"), format).unwrap();
+        assert_eq!(titles_in_force(&repo), ["A"]);
+        assert_eq!(
+            std::fs::read_to_string(repo.file("format")).unwrap(),
+            format
+        );
+    }
 }
 
 #[test]
@@ -2443,4 +2513,427 @@ fn compact_needs_a_repo_database_and_its_help_says_how_it_works() {
         help.contains("default branch") && help.contains("leaves the commit to you"),
         "{help}"
     );
+}
+
+// scenario: shared-database/uncommitted file
+// scenario: shared-database/committed file
+// scenario: shared-database/requirements raise the format version
+#[test]
+fn requirements_are_kept_in_event_files_by_the_rules_for_other_events() {
+    let repo = Repo::new(true);
+    repo.decide("Before");
+    assert_eq!(repo.format(), "1\n", "aidb 0.4.0 can still read it");
+    let answer = repo.send(&[("Add", "One"), ("Drop", "Two")]);
+    assert!(answer.contains("Requirements: 2 added"), "{answer}");
+    assert_eq!(repo.format(), "2\n");
+    repo.send(&[("Add", "Changed")]);
+
+    repo.only_file();
+    let lines = repo.lines();
+    let kinds: Vec<_> = lines.iter().map(|l| &l["event"]["kind"]).collect();
+    assert_eq!(
+        kinds,
+        [
+            "decision",
+            "capability",
+            "requirement",
+            "requirement",
+            "requirement",
+            "correction"
+        ]
+    );
+    let ids: Vec<_> = lines.iter().map(|l| l["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        lines[4]["event"],
+        json!({ "kind": "requirement", "capability": "cart", "title": "Add", "text": "Changed",
+            "replaces": ids[2], "follows": null })
+    );
+    assert_eq!(lines[4]["paths"], json!([".work/specs/cart/spec.md"]));
+    assert_eq!(lines[5]["event"]["target"], ids[3]);
+    assert_eq!(lines[5]["event"]["change"]["action"], "withdraw");
+    let row = |values: [Option<&str>; 6]| values.map(|value| value.map(str::to_owned));
+    let changed = row([
+        Some(ids[4]),
+        Some("Add"),
+        Some("Changed"),
+        Some("in force"),
+        None,
+        None,
+    ]);
+    let old = row([
+        Some(ids[2]),
+        Some("Add"),
+        Some("One"),
+        Some("replaced"),
+        None,
+        Some(ids[4]),
+    ]);
+    let gone = row([
+        Some(ids[3]),
+        Some("Drop"),
+        Some("Two"),
+        Some("withdrawn"),
+        Some("Removed from the spec"),
+        None,
+    ]);
+    assert_eq!(repo.versions(), [changed, old, gone]);
+    let local = Connection::open(repo.file("local.db")).unwrap();
+    let specs = "SELECT capability || title || purpose || requirements FROM specs";
+    assert_eq!(
+        column::<String>(&local, specs),
+        ["cartCartHold what is bought1"]
+    );
+
+    repo.save();
+    let committed = repo.files();
+    let both = [("Add", "Changed"), ("Drop", "Two")];
+    repo.send(&both);
+    let files = repo.files();
+    assert_eq!(files.len(), 2);
+    assert!(committed.iter().all(|(name, bytes)| files[name] == *bytes));
+    let lines = repo.lines();
+    let back = lines
+        .iter()
+        .find(|line| line["event"]["follows"] != json!(null) && line["event"]["text"] == "Two");
+    assert_eq!(back.unwrap()["event"]["follows"], ids[3]);
+    assert_eq!(repo.send(&both), STORED);
+    assert_eq!(repo.files(), files);
+}
+
+#[test]
+fn a_send_that_fails_leaves_the_event_files_and_the_format_as_they_were() {
+    let repo = Repo::new(true);
+    repo.run(&["overview"]);
+    let state = || (repo.format(), repo.files());
+    let local = Connection::open(repo.file("local.db")).unwrap();
+    let first = [("Add", "One"), ("Drop", "Two")];
+
+    // The first send stops after the capability, the second one after the changed requirement.
+    for (kind, requirements) in [
+        ("requirement", &first[..]),
+        ("correction", &[("Add", "Changed")]),
+    ] {
+        let before = state();
+        let trigger = format!(
+            "CREATE TRIGGER stop BEFORE INSERT ON event WHEN NEW.kind = '{kind}'
+             BEGIN SELECT RAISE(ABORT, 'stopped by the test'); END;"
+        );
+        local.execute_batch(&trigger).unwrap();
+        let (ok, error) = repo.try_send(requirements, None);
+        assert!(!ok && error.contains("stopped by the test"), "{error}");
+        assert_eq!(state(), before);
+        local.execute_batch("DROP TRIGGER stop").unwrap();
+
+        let session = format!("{}/s1", std::env::home_dir().unwrap().display());
+        let (ok, error) = repo.try_send(requirements, Some(&session));
+        assert!(!ok && error.contains("the session id holds a folder"));
+        assert_eq!(state(), before);
+
+        repo.send(requirements);
+        assert_eq!(repo.send(requirements), STORED);
+    }
+    repo.only_file();
+}
+
+// scenario: shared-database/opt in
+#[test]
+fn opting_in_copies_the_versions_of_requirements_with_their_links() {
+    let repo = Repo::new(false);
+    repo.send(&[("Add", "One"), ("Drop", "Two")]);
+    repo.send(&[("Add", "Changed")]);
+    let last = [("Add", "Changed"), ("Drop", "Two")];
+    repo.send(&last);
+    let seen = |db: &Path| {
+        let sql = "SELECT json_array(v.name, v.text, v.status, v.status_note, n.text)
+                   FROM requirements v LEFT JOIN requirements n ON n.id = v.replaced_by ORDER BY 1";
+        column::<String>(&Connection::open(db).unwrap(), sql)
+    };
+    let versions = seen(&repo.per_user());
+    assert_eq!(versions.len(), 4);
+    let before = std::fs::read(repo.per_user()).unwrap();
+
+    let shown = repo.run(&["init", "--repo"]);
+    assert!(shown.contains("notes: 0, corrections: 1,"), "{shown}");
+    assert!(
+        shown.contains("Versions of requirements and capabilities: 5\n"),
+        "{shown}"
+    );
+    assert_eq!(repo.format(), "2\n");
+    assert_eq!(std::fs::read(repo.per_user()).unwrap(), before);
+    assert_eq!(seen(&repo.file("local.db")), versions);
+    let lines = repo.lines();
+    let link = |text: &str, link: &str| {
+        let line = lines
+            .iter()
+            .find(|l| l["event"]["text"] == text && l["event"][link] != json!(null));
+        let named = line.unwrap()["event"][link].clone();
+        let old = lines.iter().find(|line| line["id"] == named);
+        old.unwrap()["event"]["text"].clone()
+    };
+    assert_eq!(link("Changed", "replaces"), "One");
+    assert_eq!(link("Two", "follows"), "Two");
+
+    let files = repo.files();
+    assert_eq!(repo.send(&last), STORED);
+    let again = repo.run(&["init", "--repo"]);
+    assert!(again.contains(NOTHING_COPIED) && !again.contains("Versions of"));
+    assert_eq!(repo.files(), files);
+}
+
+#[test]
+fn opting_in_keeps_a_version_in_force_that_two_projects_had_before_they_became_one() {
+    let repo = Repo::new(false);
+    let same = [("Add", "One")];
+    repo.send(&same);
+    repo.git(&["remote", "remove", "origin"]);
+    assert!(repo.send(&same).contains("1 added"));
+    repo.git(&["remote", "add", "origin", REMOTE]);
+    assert!(repo.send(&same).contains("1 changed"));
+    repo.run(&["init", "--repo"]);
+    assert_eq!(repo.versions().len(), 1);
+    assert_eq!(repo.in_force("Add").len(), 1);
+    assert_eq!(repo.send(&same), STORED);
+}
+
+// scenario: shared-database/fresh clone
+#[test]
+fn a_clone_shows_the_same_requirements_in_force_replaced_and_withdrawn() {
+    let repo = Repo::new(true);
+    repo.send(&[("Add", "One"), ("Drop", "Two")]);
+    repo.save();
+    let last = [("Add", "Changed"), ("New", "Three")];
+    repo.send(&last);
+    let versions = repo.versions();
+    let statuses: Vec<_> = versions.iter().map(|v| v[3].as_deref().unwrap()).collect();
+    assert_eq!(statuses, ["in force", "replaced", "withdrawn", "in force"]);
+
+    let clone = repo.clone();
+    assert!(!clone.file("local.db").exists());
+    assert_eq!(clone.versions(), versions);
+    assert_eq!(clone.send(&last), STORED);
+    assert_eq!(clone.files(), repo.files());
+}
+
+// scenario: gps-activity/specs stored on two branches
+#[test]
+fn a_version_that_two_branches_stored_is_there_once_after_a_merge() {
+    let (repo, _) = opted_in();
+    let main = repo.git(&["branch", "--show-current"]);
+    for branch in ["left", "right"] {
+        repo.git(&["checkout", "-q", "-b", branch, &main]);
+        assert_eq!(repo.format(), "1\n");
+        repo.send(&[("Add", "One"), ("Drop", "Two")]);
+        repo.send(&[("Add", "Changed")]);
+        repo.save();
+    }
+    let versions = repo.versions();
+    assert_eq!(versions.len(), 3);
+    merge_both_ways(&repo, "left", "right");
+    assert_eq!(repo.lines().len(), 1 + 2 * 5, "each side has its own lines");
+    assert_eq!(repo.format(), "2\n");
+    assert_eq!(repo.versions(), versions);
+    assert_eq!(repo.send(&[("Add", "Changed")]), STORED);
+}
+
+// scenario: gps-activity/changed on two branches
+#[test]
+fn the_next_send_after_a_merge_leaves_one_version_the_same_in_every_clone() {
+    for text in ["Left", "Right", "Both"] {
+        let (repo, _) = opted_in();
+        repo.send(&[("Add", "One")]);
+        repo.save();
+        for (branch, text) in [("left", "Left"), ("right", "Right")] {
+            repo.git(&["checkout", "-q", "-b", branch]);
+            repo.send(&[("Add", text)]);
+            repo.save();
+            repo.git(&["checkout", "-q", "--detach", "HEAD~"]);
+        }
+        merge_both_ways(&repo, "left", "right");
+        let texts: Vec<_> = repo.in_force("Add").into_iter().map(|v| v.1).collect();
+        assert_eq!(texts, ["Left", "Right"]);
+
+        let clone = repo.clone();
+        for repo in [&repo, &clone] {
+            let answer = repo.send(&[("Add", text)]);
+            let want = "Requirements: 0 added, 1 changed, 0 removed";
+            assert!(answer.contains(want), "{answer}");
+            let [(_, left)] = &repo.in_force("Add")[..] else {
+                panic!("{:?}", repo.versions());
+            };
+            assert_eq!(left, text);
+            assert_eq!(repo.send(&[("Add", text)]), STORED);
+            repo.save();
+        }
+        let versions = repo.versions();
+        assert_eq!(clone.versions(), versions);
+        // Also once each has what the other one stored.
+        let from = clone.checkout.to_str().unwrap();
+        repo.git(&["pull", "-q", "--no-rebase", "--no-edit", from, "merged"]);
+        assert_eq!(repo.versions(), versions);
+        assert_eq!(repo.send(&[("Add", text)]), STORED);
+    }
+}
+
+#[test]
+fn versions_of_requirements_can_be_compacted_and_purged() {
+    let (repo, _) = opted_in();
+    repo.git(&["branch", "-M", "main"]);
+    repo.send(&[("Add", "One"), ("Drop", "Two")]);
+    repo.save();
+    let last = [("Add", SECRET)];
+    repo.send(&last);
+    repo.save();
+    let versions = repo.versions();
+    repo.run(&["compact"]);
+    repo.only_file();
+    assert_eq!(repo.versions(), versions);
+    repo.forget_local();
+    assert_eq!(repo.versions(), versions);
+    assert_eq!(repo.send(&last), STORED);
+    repo.git(&["commit", "-q", "-m", "Compact"]);
+    repo.git(&["branch", "kept"]);
+
+    let (id, _) = repo.in_force("Add").remove(0);
+    let file = repo.only_file();
+    repo.run(&["purge", &id, "--yes"]);
+    assert_eq!(repo.only_file(), file);
+    assert!(!holds_secret(&repo));
+    assert_eq!(purged(&repo), [id.as_str()]);
+    let line = repo.lines().into_iter().find(|line| line["id"] == *id);
+    let event = &line.unwrap()["event"];
+    assert_eq!(event["capability"], json!(null));
+    assert_ne!(event["replaces"], json!(null), "the link is kept");
+    assert!(repo.in_force("Add").is_empty());
+    let files = repo.files();
+    assert_eq!(repo.send(&last), STORED);
+    assert_eq!(repo.files(), files);
+    assert!(!holds_secret(&repo));
+    repo.save();
+
+    // Another branch still has the text, and the merge doesn't bring it back.
+    repo.git(&["checkout", "-q", "kept"]);
+    repo.decide("Kept");
+    repo.save();
+    merge_both_ways(&repo, "main", "kept");
+    assert_eq!(repo.send(&last), STORED);
+    assert!(!holds_secret(&repo));
+    let answer = repo.send(&[("Add", "Another")]);
+    assert!(
+        answer.contains("Requirements: 1 added, 0 changed, 0 removed"),
+        "{answer}"
+    );
+    assert_eq!(repo.in_force("Add")[0].1, "Another");
+    let versions = repo.versions();
+    assert_eq!(repo.clone().versions(), versions);
+}
+
+// scenario: gps-activity/purged version
+#[test]
+fn a_purged_version_does_not_come_back_while_another_branch_has_one_in_force() {
+    // The purged version is the one that is replayed first, and then the other one.
+    for (purged, other) in [("Left", "Right"), ("Right", "Left")] {
+        let (repo, _) = opted_in();
+        repo.send(&[("Add", "One")]);
+        repo.save();
+        for text in ["Left", "Right"] {
+            repo.git(&["checkout", "-q", "-b", text]);
+            repo.send(&[("Add", text)]);
+            repo.save();
+            repo.git(&["checkout", "-q", "--detach", "HEAD~"]);
+        }
+        merge_both_ways(&repo, "Left", "Right");
+        let mut both = repo.in_force("Add").into_iter();
+        let (id, _) = both.find(|version| version.1 == purged).unwrap();
+        repo.run(&["purge", &id, "--yes"]);
+        assert_eq!(repo.in_force("Add")[0].1, other);
+
+        let same = [("Add", purged)];
+        let answer = repo.send(&same);
+        let want = "Requirements: 0 added, 0 changed, 1 removed";
+        assert!(answer.contains(want), "{answer}");
+        assert!(repo.in_force("Add").is_empty());
+        let files = repo.files();
+        assert_eq!(repo.send(&same), STORED);
+        assert_eq!(repo.files(), files);
+        let lines = repo.lines();
+        assert!(lines.iter().all(|line| line["event"]["text"] != purged));
+
+        assert!(repo.send(&[("Add", "Changed")]).contains("1 added"));
+        assert_eq!(repo.in_force("Add")[0].1, "Changed");
+        let versions = repo.versions();
+        repo.save();
+        assert_eq!(repo.clone().versions(), versions);
+    }
+}
+
+// scenario: shared-database/nothing local published
+#[test]
+fn the_lines_of_requirements_name_no_folder_and_a_text_that_does_is_reported() {
+    const REPORT: &str = ". A text mentions a local folder path, which will be published with \
+                          the event files\n";
+    let repo = Repo::new(true);
+    let checkout = repo.git(&["rev-parse", "--show-toplevel"]);
+    let home = std::env::home_dir().unwrap();
+    let home = home.to_str().unwrap();
+    for folder in [home, &checkout] {
+        let text = format!("SHALL build in {folder}/out");
+        let answer = repo.send(&[("Build", &text), ("Add", "One")]);
+        assert!(answer.ends_with(REPORT), "{answer}");
+        assert_eq!(repo.in_force("Build")[0].1, text, "it is kept");
+        // Only what is stored is reported.
+        let answer = repo.send(&[("Build", &text), ("Add", folder)]);
+        assert!(answer.ends_with(REPORT), "{answer}");
+        let answer = repo.send(&[("Build", &text), ("Add", "Two")]);
+        assert!(!answer.contains("folder"), "{answer}");
+    }
+    for mut line in repo.lines() {
+        // The rest is what aidb wrote.
+        line["event"]["text"] = "".into();
+        let line = line.to_string().to_lowercase().replace(r"\\", "/");
+        for local in [home, &checkout, "github.com/some-owner"] {
+            let local = local.to_lowercase().replace('\\', "/");
+            assert!(!line.contains(&local), "{line}");
+        }
+    }
+
+    // Nothing is published from the per-user database.
+    let plain = Repo::new(false);
+    assert!(!plain.send(&[("Build", home)]).contains("folder"));
+}
+
+/// A version that comes back after it was withdrawn replaces none, so without a link of its own
+/// only the clocks would say which one came first.
+#[test]
+fn a_requirement_can_come_back_whatever_the_clocks_say() {
+    let repo = Repo::new(true);
+    let one = [("Add", "One")];
+    repo.send(&one);
+    repo.save();
+    repo.send(&[]);
+    repo.save();
+    let before = repo.files();
+    repo.send(&one);
+    // As from a clone whose clock is behind.
+    let files = repo.files();
+    let (name, bytes) = files
+        .iter()
+        .find(|(n, _)| !before.contains_key(*n))
+        .unwrap();
+    let mut line: Value = serde_json::from_slice(bytes).unwrap();
+    line["recorded_at"] = T1.into();
+    std::fs::write(repo.file("events").join(name), format!("{line}\n")).unwrap();
+    repo.save();
+
+    for _ in 0..2 {
+        assert_eq!(repo.in_force("Add").len(), 1);
+        assert_eq!(repo.send(&one), STORED);
+        assert!(repo.send(&[]).contains("1 removed"));
+        assert!(repo.in_force("Add").is_empty());
+        repo.save();
+        assert!(repo.send(&one).contains("1 added"));
+        repo.save();
+    }
+    let (id, _) = repo.in_force("Add").remove(0);
+    repo.run(&["purge", &id, "--yes"]);
+    assert_eq!(repo.send(&one), STORED);
 }

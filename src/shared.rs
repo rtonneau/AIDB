@@ -28,8 +28,15 @@ use crate::secret;
 use crate::store::{self, GUARD, Store, UNGUARD};
 
 const FOLDER: &str = ".work/aidb";
-const VERSION: u32 = 1;
+/// The version of the event files in a new repo database.
+const PLAIN: u32 = 1;
+/// Their version once they hold a requirement or a capability, which aidb 0.4.0 can't read. It is
+/// set with the first of these and not before, so that a repository without specs stays readable
+/// there.
+const WITH_SPECS: u32 = 2;
 pub(crate) const LOCAL: &str = include_str!("local.sql");
+/// What version 4 of the schema added to the local file, after specs.sql.
+pub(crate) const LOCAL_SPECS: &str = include_str!("local_specs.sql");
 /// SQLite's application_id of the local file, so that it is not taken for a per-user database,
 /// which has none.
 pub(crate) const LOCAL_FILE: i64 = 0x6169_646c;
@@ -39,7 +46,7 @@ const COMMIT_ID: usize = 12;
 /// process and `.new` follow. It is one of the files that git ignores with the local one.
 const UNSAVED: &str = "local.db-";
 /// Where a payload names another event.
-const LINKS: [&str; 3] = ["/replaces", "/target", "/change/by"];
+const LINKS: [&str; 4] = ["/replaces", "/follows", "/target", "/change/by"];
 
 /// The checkout whose event files a store writes.
 pub(crate) struct Repo {
@@ -129,9 +136,9 @@ pub fn create(dir: &Path) -> Result<()> {
     let top = project::top(dir);
     let format = folder(&top).join("format");
     if format.exists() {
-        return check_format(&top);
+        return check_format(&top).map(drop);
     }
-    replace_file(&top, &format, None, format!("{VERSION}\n").as_bytes())
+    replace_file(&top, &format, None, format!("{PLAIN}\n").as_bytes())
 }
 
 /// Writes the events of all event files once, in replay order, to a new file and removes the
@@ -273,14 +280,14 @@ fn check_committed(top: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Refuses event files that this version doesn't know.
-fn check_format(top: &Path) -> Result<()> {
+/// The version of the event files. Refuses one that this aidb doesn't know.
+fn check_format(top: &Path) -> Result<u32> {
     let path = folder(top).join("format");
     let bytes = patiently(|| std::fs::read(&path))
         .with_context(|| format!("could not read {}", path.display()))?;
     match String::from_utf8_lossy(&bytes).trim().parse() {
-        Ok(VERSION) => Ok(()),
-        Ok(newer @ VERSION..) => bail!(
+        Ok(known @ PLAIN..=WITH_SPECS) => Ok(known),
+        Ok(newer) if newer > WITH_SPECS => bail!(
             "{} has version {newer}, which needs a newer aidb",
             path.display()
         ),
@@ -344,7 +351,7 @@ pub(crate) fn history(db: &Path, dir: &Path) -> Result<Vec<Original>> {
     let mut events = source.prepare(&format!(
         "SELECT id, at, recorded_at, session, commit_sha, paths, payload, {derived} FROM event e
          WHERE kind IN ('decision', 'note', 'correction', 'session_summary', 'session_ended',
-                        'activity')
+                        'activity', 'requirement', 'capability')
            AND coalesce((SELECT new_key FROM project_link WHERE old_key = e.project), e.project)
                IN (?1, ?2)
          ORDER BY id",
@@ -383,6 +390,8 @@ pub(crate) struct Copied {
     pub corrections: usize,
     pub summaries: usize,
     pub steps: usize,
+    /// Versions of requirements and capabilities.
+    pub specs: usize,
     /// Those with a text that names the checkout or the home folder.
     pub local_path: usize,
 }
@@ -404,6 +413,17 @@ pub(crate) fn add(store: &mut Store, originals: Vec<Original>) -> Result<Copied>
         let id = derived_id(&original)?;
         ids.insert(original.row, id.clone());
         if !there.insert(id.clone()) {
+            continue;
+        }
+        // Two projects that became one can each have stored this version of a requirement. It is
+        // one event here, which must not replace itself.
+        if let Event::Correction {
+            target,
+            change: Change::ReplacedBy { by },
+            ..
+        } = &original.event
+            && ids.get(target).is_some_and(|id| ids.get(by) == Some(id))
+        {
             continue;
         }
         let mut event = original.event;
@@ -452,6 +472,7 @@ pub(crate) fn add(store: &mut Store, originals: Vec<Original>) -> Result<Copied>
             Event::Note { .. } => copied.notes += 1,
             Event::Correction { .. } => copied.corrections += 1,
             Event::Activity(_) => copied.steps += 1,
+            Event::Requirement(_) | Event::Capability(_) => copied.specs += 1,
             _ => copied.summaries += 1,
         }
         if event.any_text(|text| repo.mentions_folder(text)) {
@@ -507,7 +528,11 @@ impl Line {
             Ok(0.into())
         })?;
         match serde_json::from_value(event)? {
-            Event::Decision { .. } | Event::Note { .. } | Event::Correction { .. } => {}
+            Event::Decision { .. }
+            | Event::Note { .. }
+            | Event::Correction { .. }
+            | Event::Requirement(_)
+            | Event::Capability(_) => {}
             Event::SessionSummary { .. } | Event::Activity(_) => {
                 ensure!(line.session.is_some(), "it has no session id");
             }
@@ -810,6 +835,18 @@ impl Log {
             let mut lines = self.files[name].iter();
             !lines.any(|line| Some(line.id.as_str()) == purged)
         });
+        let mut lines = names.iter().flat_map(|name| &self.files[name]);
+        let holds_specs = lines.any(|line| {
+            let kind = line.event["kind"].as_str();
+            matches!(kind, Some("requirement" | "capability"))
+        });
+        // Before the lines, so that an aidb which can't read them never meets one.
+        if holds_specs && check_format(&self.top)? < WITH_SPECS {
+            let format = folder(&self.top).join("format");
+            let old = patiently(|| std::fs::read(&format))?;
+            let new = format!("{WITH_SPECS}\n");
+            replace_file(&self.top, &format, Some(&old), new.as_bytes())?;
+        }
         for name in names {
             let mut new = Vec::new();
             for line in &self.files[&name] {
@@ -1057,11 +1094,7 @@ impl Repo {
         event: &Event,
         derived: Option<&str>,
     ) -> Result<i64> {
-        // Changing it would part the session's events from each other.
-        ensure!(
-            ctx.session.as_ref().is_none_or(|id| !self.names_folder(id)),
-            "the session id holds a folder of this machine, which must not be committed"
-        );
+        self.check_session(ctx)?;
         match event {
             Event::SessionEnded { summary } if !summary.trim().is_empty() => {
                 let (summary, none) = (summary.clone(), String::new());
@@ -1086,30 +1119,54 @@ impl Repo {
             | Event::Note { .. }
             | Event::Correction { .. }
             | Event::SessionSummary { .. }
-            | Event::Activity(_) => {
-                // Files outside the project only mean something on this machine.
-                let mut ctx = ctx.clone();
-                // A prefix, as in @/home/me, can make a local folder look like a path inside.
-                ctx.paths.retain(|path| self.publishes(path));
-                let row = store::insert_event(tx, &ctx, event, true, None)?;
-                self.publish(tx, row, event, derived)?;
+            | Event::Activity(_)
+            | Event::Requirement(_)
+            | Event::Capability(_) => {
+                let row = self.insert(tx, ctx, event, derived)?;
+                self.publish(tx, &[row])?;
                 Ok(row)
-            }
-            Event::Requirement(_) | Event::Capability(_) => {
-                bail!("\"{}\" events are not kept in event files", event.kind())
             }
         }
     }
 
-    /// Copies an event of the local file to an event file, which is saved first: what is only
-    /// there is found by the next `refresh`.
-    fn publish(
+    fn check_session(&self, ctx: &Context) -> Result<()> {
+        // Changing it would part the session's events from each other.
+        ensure!(
+            ctx.session.as_ref().is_none_or(|id| !self.names_folder(id)),
+            "the session id holds a folder of this machine, which must not be committed"
+        );
+        Ok(())
+    }
+
+    /// Adds an event that somebody wrote to the local file, for `publish` to write in the same
+    /// transaction.
+    pub(crate) fn insert(
         &self,
         tx: &Transaction,
-        row: i64,
+        ctx: &Context,
         event: &Event,
         derived: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<i64> {
+        self.check_session(ctx)?;
+        // Files outside the project only mean something on this machine.
+        let mut ctx = ctx.clone();
+        // A prefix, as in @/home/me, can make a local folder look like a path inside.
+        ctx.paths.retain(|path| self.publishes(path));
+        let row = store::insert_event(tx, &ctx, event, true, derived)?;
+        let id = match derived {
+            Some(id) => id.to_owned(),
+            None => random_id(tx)?,
+        };
+        remember(tx, row, &id, true)?;
+        Ok(row)
+    }
+
+    /// Copies events of the local file to an event file, all in one write. That file is saved
+    /// first: what is only there is found by the next `refresh`.
+    pub(crate) fn publish(&self, tx: &Transaction, rows: &[i64]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
         let mut log = Log::read(&self.top)?;
         // The local file would otherwise pass for a copy of what git put there, and the event
         // can name one that is gone.
@@ -1118,62 +1175,19 @@ impl Repo {
             "the event files were changed by another program in the meantime, so nothing was \
              recorded. Try again"
         );
-        let mut purged = false;
-        if let Event::Correction {
-            target,
-            change,
-            reason,
-        } = event
-        {
-            let target = name(tx, *target)?;
-            purged = log
-                .versions()
-                .get(target.as_str())
-                .is_some_and(|t| t.purged);
-            // Text about it would be removed again by the next refresh.
-            ensure!(
-                !purged || (!matches!(change, Change::Amend { .. }) && reason.trim().is_empty()),
-                "the text of #{target} was purged, so it can't be amended, and a correction of it \
-                 must have an empty reason"
-            );
+        let versions = log.versions();
+        let mut lines = Vec::new();
+        for row in rows {
+            lines.push(read_line(tx, &versions, *row)?);
         }
-        let id = match derived {
-            Some(id) => id.to_owned(),
-            None => random_id(tx)?,
-        };
-        let (at, recorded_at, session, commit, paths, payload) = tx.query_row(
-            "SELECT at, recorded_at, session, commit_sha, paths, payload FROM event WHERE id = ?1",
-            [row],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            },
-        )?;
-        let line = Line {
-            id: id.clone(),
-            at,
-            recorded_at,
-            session,
-            commit,
-            paths: serde_json::from_str(&paths)?,
-            event: relink(serde_json::from_str(&payload)?, |link| {
-                Ok(name(tx, link.as_i64().context("the link is not a number")?)?.into())
-            })?,
-            purged,
-            text: String::new(),
-        };
-        log.push(tx, vec![line.written()?])?;
+        let ids: Vec<String> = lines.iter().map(|line| line.id.clone()).collect();
+        log.push(tx, lines)?;
         log.save(tx, None)?;
-        remember(tx, row, &id, true)?;
-        // An event of another file can come after it: one of the same second, or of a clone whose
+        // An event of another file can come after them: one of the same second, or of a clone whose
         // clock is ahead.
-        if log.replay().last().is_some_and(|last| last.id == id) {
+        let order = log.replay();
+        let last = order.iter().rev().map(|line| &line.id).take(ids.len());
+        if last.eq(ids.iter().rev()) {
             tx.execute("UPDATE progress SET content = ?1", [hash(&log.saved)])?;
             Ok(())
         } else {
@@ -1233,6 +1247,56 @@ impl Repo {
             .iter()
             .filter(move |folder| text.contains(folder.as_str()))
     }
+}
+
+/// The line for an event of the local file. `versions` are the events that have one already.
+fn read_line(tx: &Transaction, versions: &HashMap<&str, &Line>, row: i64) -> Result<Line> {
+    let (id, at, recorded_at, session, commit, paths, payload) = tx.query_row(
+        "SELECT s.id, e.at, e.recorded_at, e.session, e.commit_sha, e.paths, e.payload
+         FROM event e JOIN stable_id s ON s.event = e.id WHERE e.id = ?1",
+        [row],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        },
+    )?;
+    let mut purged = false;
+    if let Event::Correction {
+        target,
+        change,
+        reason,
+    } = serde_json::from_str(&payload)?
+    {
+        let target = name(tx, target)?;
+        purged = versions.get(target.as_str()).is_some_and(|t| t.purged);
+        // Text about it would be removed again by the next refresh.
+        ensure!(
+            !purged || (!matches!(change, Change::Amend { .. }) && reason.trim().is_empty()),
+            "the text of #{target} was purged, so it can't be amended, and a correction of it \
+             must have an empty reason"
+        );
+    }
+    let line = Line {
+        id,
+        at,
+        recorded_at,
+        session,
+        commit,
+        paths: serde_json::from_str(&paths)?,
+        event: relink(serde_json::from_str(&payload)?, |link| {
+            Ok(name(tx, link.as_i64().context("the link is not a number")?)?.into())
+        })?,
+        purged,
+        text: String::new(),
+    };
+    line.written()
 }
 
 /// Lower case and forward slashes, to compare folders with text.

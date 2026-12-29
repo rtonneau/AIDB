@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use crate::event::{Change, Context, Event};
 use crate::gps::{Rename, filled, nothing_else, read_fields, take};
 use crate::project::{self, Project};
+use crate::report::LOCAL_PATH_WARNING;
 use crate::shared;
 use crate::store::Store;
 
@@ -26,6 +27,9 @@ pub struct Version {
     pub text: String,
     /// The earlier version that this one replaces.
     pub replaces: Option<i64>,
+    /// The earlier version that this one comes after when it replaces none, because that one was
+    /// not in force any more. In a repo database only a link says for sure which one came first.
+    pub follows: Option<i64>,
 }
 
 /// The living specs that were read and found to be as documented.
@@ -50,9 +54,9 @@ struct Spec {
 struct Known {
     row: i64,
     id: String,
-    /// The id of the version that it replaced.
-    replaced: Option<String>,
-    /// Without its link, to compare it with what is sent.
+    /// The id of the version that it replaced or came after.
+    follows: Option<String>,
+    /// Without its links, to compare it with what is sent.
     event: Event,
     in_force: bool,
 }
@@ -67,6 +71,7 @@ struct Stored {
     requirements: Counts,
     capabilities: Counts,
     hidden: bool,
+    local_path: bool,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -144,6 +149,7 @@ fn read_spec(mut fields: Map<String, Value>) -> Result<Spec> {
         // As it is stored, to see later whether it changed.
         text: text.replace("\r\n", "\n").trim().to_owned(),
         replaces: None,
+        follows: None,
     };
     let title: String = take(&mut fields, "title")?;
     let purpose: String = take(&mut fields, "purpose")?;
@@ -199,10 +205,15 @@ fn subject(event: &Event) -> Option<Subject> {
     }
 }
 
-fn replacing(event: Event, replaces: Option<i64>) -> Event {
+fn linked(event: Event, replaces: Option<i64>, follows: Option<i64>) -> Event {
+    let link = |v| Version {
+        replaces,
+        follows,
+        ..v
+    };
     match event {
-        Event::Requirement(v) => Event::Requirement(Version { replaces, ..v }),
-        Event::Capability(v) => Event::Capability(Version { replaces, ..v }),
+        Event::Requirement(v) => Event::Requirement(link(v)),
+        Event::Capability(v) => Event::Capability(link(v)),
         other => other,
     }
 }
@@ -217,25 +228,12 @@ fn version_id(event: &Event, follows: Option<&str>) -> Result<String> {
     shared::derived(&("gps-spec", event.kind(), says, follows))
 }
 
-/// Whether the newest version of what `event` is about was purged and said the same. A purged
-/// version has only its id to tell.
+/// Whether a version that says the same as `event` was purged, which has only its id to tell. What
+/// was stored after it makes no difference: once two branches are merged, that only says which of
+/// them recorded last.
 fn is_purged(known: &[Known], event: &Event) -> Result<bool> {
-    let about = subject(event);
-    let newest = known.iter().rposition(|v| subject(&v.event) == about);
-    let later = &known[newest.map_or(0, |index| index + 1)..];
-    let purged: Vec<_> = later
-        .iter()
-        .filter(|v| subject(&v.event).is_none())
-        .collect();
-    // It came after the newest version that is left, or after one that is purged too, or it
-    // replaced one of another name.
-    let mut follows = vec![newest.map(|index| known[index].id.as_str())];
-    for version in &purged {
-        follows.extend([Some(version.id.as_str()), version.replaced.as_deref()]);
-    }
-    for follows in follows {
-        let id = version_id(event, follows)?;
-        if purged.iter().any(|v| v.id == id) {
+    for version in known.iter().filter(|v| subject(&v.event).is_none()) {
+        if version.id == version_id(event, version.follows.as_deref())? {
             return Ok(true);
         }
     }
@@ -243,8 +241,10 @@ fn is_purged(known: &[Known], event: &Event) -> Result<bool> {
 }
 
 /// Takes the versions in force that get a new name out of `current`, and gives them by that name.
-/// A rename that was sent before changes nothing: its new name has a version in force by then, or
-/// one that was purged.
+///
+/// An input can name a rename that was made before, which changes nothing then. It is known by one
+/// of these: its new name has a version in force, or one that was purged with the text that is
+/// sent, or its old name is in use again and has the text that is sent.
 fn take_renamed<'a>(
     spec: &Spec,
     known: &[Known],
@@ -253,15 +253,19 @@ fn take_renamed<'a>(
     let name = |name: &String| (spec.capability.clone(), name.clone());
     let mut renames = Vec::new();
     for rename in &spec.renamed {
-        let to = name(&rename.to);
-        let sent = spec
-            .versions
-            .iter()
-            .find(|event| subject(event).as_ref() == Some(&to));
-        if let Some(event) = sent
+        let (from, to) = (name(&rename.from), name(&rename.to));
+        let sent = |name: &Subject| {
+            let mut versions = spec.versions.iter();
+            versions.find(|event| subject(event).as_ref() == Some(name))
+        };
+        let in_use = current
+            .get(&from)
+            .is_some_and(|old| old.iter().any(|v| sent(&from) == Some(&v.event)));
+        if let Some(event) = sent(&to)
+            && !in_use
             && !is_purged(known, event)?
         {
-            renames.push((name(&rename.from), to));
+            renames.push((from, to));
         }
     }
     let mut renamed = HashMap::new();
@@ -280,14 +284,27 @@ impl Store {
         // What is looked up stays so until what follows from it is added.
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let known = self.spec_versions(&ctx.project)?;
-        // There can be more than one of a requirement, when two projects became one.
+        // There can be more than one of a requirement, when two projects became one or two branches
+        // were merged. Their order is the same in every clone, and so is the one that stays.
         let mut current: HashMap<Subject, Vec<&Known>> = HashMap::new();
         for version in known.iter().filter(|v| v.in_force) {
             if let Some(subject) = subject(&version.event) {
                 current.entry(subject).or_default().push(version);
             }
         }
-        let end = |version: &Known, by: Option<(i64, &str)>| -> Result<()> {
+        let mut stored = Stored {
+            hidden: input.hidden,
+            ..Stored::default()
+        };
+        let mut removed = Vec::new();
+        let mut rows = Vec::new();
+        let mut add = |ctx: &Context, event: &Event, id: &str| -> Result<i64> {
+            let row = self.insert_derived(&tx, ctx, event, id)?;
+            rows.push(row);
+            Ok(row)
+        };
+        // How a version ends, for `add`.
+        let end = |version: &Known, by: Option<(i64, &str)>| -> Result<(Event, String)> {
             let (change, reason) = match by {
                 Some((by, _)) => (Change::ReplacedBy { by }, ""),
                 None => (Change::Withdraw, "Removed from the spec"),
@@ -298,12 +315,7 @@ impl Store {
                 reason: reason.into(),
             };
             let id = shared::derived(&("gps-spec-end", &version.id, by.map(|(_, id)| id)))?;
-            self.append_derived(&tx, ctx, &event, &id)?;
-            Ok(())
-        };
-        let mut stored = Stored {
-            hidden: input.hidden,
-            ..Stored::default()
+            Ok((event, id))
         };
         for spec in &input.specs {
             let ctx = Context {
@@ -324,19 +336,25 @@ impl Store {
                         continue;
                     }
                     (same.row, same.id.clone())
+                } else if is_purged(&known, event)? {
+                    // The text must not come back, and what is in force is not in the spec any more.
+                    removed.extend(old);
+                    continue;
                 } else {
-                    if is_new && is_purged(&known, event)? {
-                        continue;
-                    }
                     let replaced = old.pop();
-                    let follows =
-                        replaced.or_else(|| known.iter().rfind(|v| subject(&v.event) == about));
-                    let id = version_id(event, follows.map(|v| v.id.as_str()))?;
-                    let event = replacing(event.clone(), replaced.map(|v| v.row));
-                    (self.append_derived(&tx, &ctx, &event, &id)?, id)
+                    let follows = match replaced {
+                        Some(_) => None,
+                        None => known.iter().rfind(|v| subject(&v.event) == about),
+                    };
+                    let id = version_id(event, replaced.or(follows).map(|v| v.id.as_str()))?;
+                    let link = |version: Option<&Known>| version.map(|v| v.row);
+                    let mut event = linked(event.clone(), link(replaced), link(follows));
+                    stored.local_path |= self.mentions_folder(&mut event);
+                    (add(&ctx, &event, &id)?, id)
                 };
                 for version in old {
-                    end(version, Some((row, &id)))?;
+                    let (event, end_id) = end(version, Some((row, &id)))?;
+                    add(&ctx, &event, &end_id)?;
                 }
                 let counts = stored.counts(event);
                 if is_new {
@@ -346,11 +364,15 @@ impl Store {
                 }
             }
         }
-        let mut removed: Vec<_> = current.into_values().flatten().collect();
+        removed.extend(current.into_values().flatten());
         removed.sort_by_key(|version| version.row);
         for version in removed {
-            end(version, None)?;
+            let (event, id) = end(version, None)?;
+            add(ctx, &event, &id)?;
             stored.counts(&version.event).removed += 1;
+        }
+        if let Some(repo) = &self.repo {
+            repo.publish(&tx, &rows)?;
         }
         tx.commit()?;
         Ok(stored)
@@ -358,12 +380,23 @@ impl Store {
 
     /// Every version of the project's requirements and capabilities, oldest first.
     fn spec_versions(&self, project: &str) -> Result<Vec<Known>> {
-        let mut versions = self.db.prepare(
-            "SELECT v.id, v.derived_id, r.derived_id, v.payload, e.status = 'in force'
+        // A repo database has the ids and the order of events in a table of its own.
+        let [id, follows, order] = if self.repo.is_some() {
+            [
+                "(SELECT id FROM stable_id WHERE event = v.id)",
+                "(SELECT id FROM stable_id WHERE event = f.id)",
+                "(SELECT turn FROM stable_id WHERE event = v.id)",
+            ]
+        } else {
+            ["v.derived_id", "f.derived_id", "v.id"]
+        };
+        let mut versions = self.db.prepare(&format!(
+            "SELECT v.id, {id}, {follows}, v.payload, e.status = 'in force'
              FROM entry e JOIN event v ON v.id = e.id
-             LEFT JOIN event r ON r.id = json_extract(v.payload, '$.replaces')
-             WHERE e.project = ?1 AND e.kind IN ('requirement', 'capability') ORDER BY v.id",
-        )?;
+             LEFT JOIN event f ON f.id = coalesce(json_extract(v.payload, '$.replaces'),
+                                                  json_extract(v.payload, '$.follows'))
+             WHERE e.project = ?1 AND e.kind IN ('requirement', 'capability') ORDER BY {order}",
+        ))?;
         let mut rows = versions.query([project])?;
         let mut known = Vec::new();
         while let Some(row) = rows.next()? {
@@ -371,8 +404,8 @@ impl Store {
             known.push(Known {
                 row: row.get(0)?,
                 id: row.get(1)?,
-                replaced: row.get(2)?,
-                event: replacing(event, None),
+                follows: row.get(2)?,
+                event: linked(event, None, None),
                 in_force: row.get(4)?,
             });
         }
@@ -407,6 +440,9 @@ impl Stored {
         };
         if self.hidden {
             out.push_str(". Text that was marked private or looks like a secret was left out");
+        }
+        if self.local_path {
+            out.push_str(LOCAL_PATH_WARNING);
         }
         out
     }
