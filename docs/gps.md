@@ -20,7 +20,7 @@ It sets `aidb.enabled` in `.work/gps-config.json`. From then on gps:
 
 - pipes every step of a session to `aidb gps record`
 - commits the event files of a repo database in its own `chore(gps)` commits
-- tells the agent to run `aidb recall` before it asks questions about new work
+- tells the agent to look up past decisions with `aidb recall` first: before it asks questions about new work, before it plans tickets and before it changes a ticket's files
 
 When a step can't be stored, gps prints a warning and carries on. `aidb gps import` adds the step later. To turn the link off, set `aidb.enabled` to `false`.
 
