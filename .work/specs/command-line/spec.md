@@ -41,12 +41,12 @@ The per-user database SHALL be aidb/aidb.db in the local data folder unless --db
 
 ### Requirement: JSON output
 
-The record, recall, sync and overview commands SHALL accept --json and then print one JSON object with schemaVersion 2, documented in docs/json.md, where every id is a string. Renaming or removing a field, or changing its type, MUST raise the version.
+The record, recall, sync, overview and gps specs commands SHALL accept --json and then print one JSON object with schemaVersion 2, documented in docs/json.md, where every id is a string. Renaming or removing a field, or changing its type, MUST raise the version.
 
 #### Scenario: recall as JSON
 
 - WHEN recall is run with --json
-- THEN it prints the matching decisions and other entries as separate lists with their status and files
+- THEN it prints the matching decisions, requirements and other entries as separate lists with their status and files
 
 #### Scenario: record as JSON
 
@@ -75,9 +75,14 @@ The record, recall, sync and overview commands SHALL accept --json and then prin
 
 ### Requirement: gps and compact commands
 
-The aidb program SHALL also offer gps record, gps import and compact.
+The aidb program SHALL also offer gps record, gps import, gps record-specs, gps specs and compact.
 
 #### Scenario: compact from the command line
 
 - WHEN compact is run in a project without a repo database
 - THEN it is refused and nothing changes
+
+#### Scenario: specs from standard input
+
+- WHEN gps record-specs is run
+- THEN it reads the specs from standard input and says what it stored

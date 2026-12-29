@@ -8,7 +8,7 @@ Let a repository carry its own memory in git, so that other clones and branches 
 
 ### Requirement: Repo database
 
-After init --repo the project SHALL keep its authored events in event files under .work/aidb/events/, which git tracks, one event per line of JSON, and local data in a git-ignored file. aidb MUST add to an event file only while that file is not in HEAD, and MUST refuse an event file with a line it cannot read and a format version newer than it knows. What aidb itself writes into the tracked files, such as file paths and the project, MUST NOT hold the checkout path, the home folder or the project key. Texts are kept as written, and recording MUST say when one mentions the checkout path or the home folder.
+After init --repo the project SHALL keep its authored events in event files under .work/aidb/events/, which git tracks, one event per line of JSON, and local data in a git-ignored file. aidb MUST add to an event file only while that file is not in HEAD, and MUST refuse an event file with a line it cannot read and a format version newer than it knows. aidb MUST raise the format version when it first stores an event that an older aidb cannot read. What aidb itself writes into the tracked files, such as file paths and the project, MUST NOT hold the checkout path, the home folder or the project key. Texts are kept as written, and recording MUST say when one mentions the checkout path or the home folder.
 
 #### Scenario: opt in
 
@@ -49,6 +49,11 @@ After init --repo the project SHALL keep its authored events in event files unde
 
 - WHEN an event file holds a line that is not an event, such as a conflict marker
 - THEN aidb names the file and line and records nothing
+
+#### Scenario: requirements raise the format version
+
+- WHEN the first requirement is stored in a repo database
+- THEN the format version is raised, and an aidb that does not know it refuses the database and says a newer aidb is needed
 
 ### Requirement: Merging
 
