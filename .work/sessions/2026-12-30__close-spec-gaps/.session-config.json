@@ -1,0 +1,188 @@
+{
+  "session_id": "2026-12-30__close-spec-gaps",
+  "feature_name": "close-spec-gaps",
+  "scratch_dir": ".scratch/tests/2026-12-30__close-spec-gaps",
+  "created_at": "2026-12-29T23:00:52.750Z",
+  "template_version": 2,
+  "history": [
+    {
+      "at": "2026-12-29T23:00:52.750Z",
+      "event": "session_started",
+      "phase": "grill",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T23:03:28.454Z",
+      "event": "auto_started",
+      "phase": "grill",
+      "detail": {
+        "target": "finish",
+        "steps": "write:grill → plan → write:plan → ship → finish"
+      }
+    },
+    {
+      "at": "2026-12-29T23:03:28.594Z",
+      "event": "grill_written",
+      "phase": "plan-not-started",
+      "files": [
+        "01-grill/resume.md",
+        "01-grill/spec/gps-activity.md",
+        "01-grill/spec/event-log.md",
+        "01-grill/spec/shared-database.md",
+        "01-grill/spec/project-connection.md",
+        "01-grill/spec/decisions-and-notes.md",
+        "01-grill/spec/claude-tools.md",
+        "01-grill/spec/recall.md",
+        "01-grill/spec/secret-filtering.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T23:03:28.706Z",
+      "event": "plan_started",
+      "phase": "plan",
+      "files": [
+        "02-plan/plan.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T23:03:50.616Z",
+      "event": "branch_created",
+      "phase": "plan",
+      "detail": {
+        "branch": "test/close-spec-gaps",
+        "base": "main"
+      }
+    },
+    {
+      "at": "2026-12-29T23:03:50.642Z",
+      "event": "plan_written",
+      "phase": "ship",
+      "files": [
+        "02-plan/plan.md",
+        "02-plan/tickets/01-database-specs.md",
+        "02-plan/tickets/02-search-and-agent-specs.md",
+        "02-plan/tickets/03-project-and-gps-specs.md"
+      ],
+      "detail": {
+        "tickets": 3
+      }
+    },
+    {
+      "at": "2026-12-29T23:03:51.318Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/01-database-specs.md",
+        "03-implement/01-database-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-database-specs"
+      }
+    },
+    {
+      "at": "2026-12-29T23:10:47.153Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/01-database-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-database-specs",
+        "commit": "be17431"
+      }
+    },
+    {
+      "at": "2026-12-29T23:10:47.562Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-search-and-agent-specs.md",
+        "03-implement/02-search-and-agent-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-search-and-agent-specs"
+      }
+    },
+    {
+      "at": "2026-12-29T23:13:12.934Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-search-and-agent-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-search-and-agent-specs",
+        "commit": "f3f221e"
+      }
+    },
+    {
+      "at": "2026-12-29T23:13:13.338Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-project-and-gps-specs.md",
+        "03-implement/03-project-and-gps-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-project-and-gps-specs"
+      }
+    },
+    {
+      "at": "2026-12-29T23:15:03.486Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/03-project-and-gps-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-project-and-gps-specs",
+        "commit": "42e66eb"
+      }
+    },
+    {
+      "at": "2026-12-29T23:15:22.846Z",
+      "event": "pr_opened",
+      "phase": "finish-pending",
+      "detail": {
+        "url": "https://github.com/rtonneau/AIDB/pull/6"
+      }
+    },
+    {
+      "at": "2026-12-29T23:15:22.862Z",
+      "event": "spec_merged",
+      "phase": "finish-pending",
+      "detail": {
+        "capabilities": [
+          "claude-tools",
+          "decisions-and-notes",
+          "event-log",
+          "gps-activity",
+          "project-connection",
+          "recall",
+          "secret-filtering",
+          "shared-database"
+        ]
+      }
+    },
+    {
+      "at": "2026-12-29T23:15:17.309Z",
+      "event": "session_finished",
+      "phase": "finished",
+      "files": [
+        "INDEX.md"
+      ]
+    }
+  ],
+  "start_commit": "ddcbc2e2d7a9e0b77211b86a4b6c6e834f95fbd0",
+  "current_phase": "finished",
+  "git": {
+    "branch": "test/close-spec-gaps",
+    "base_branch": "main",
+    "branch_created_at": "2026-12-29T23:03:50.616Z",
+    "pr_url": "https://github.com/rtonneau/AIDB/pull/6"
+  },
+  "ship_mode": "inline",
+  "finished_at": "2026-12-29T23:15:17.309Z"
+}

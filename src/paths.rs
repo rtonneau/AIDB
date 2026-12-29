@@ -218,6 +218,7 @@ mod tests {
         assert!(!ends_with("src/restore.rs", "store.rs"));
     }
 
+    // scenario: file-links/outside the project
     #[test]
     fn a_windows_path_is_written_as_git_does() {
         for (from, given, want) in [

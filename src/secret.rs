@@ -85,6 +85,7 @@ fn hide_marked(text: &str) -> String {
 mod tests {
     use super::hide;
 
+    // scenario: secret-filtering/unclosed tag
     #[test]
     fn marked_text_is_hidden() {
         for (text, want) in [
@@ -124,6 +125,7 @@ mod tests {
         }
     }
 
+    // scenario: secret-filtering/placeholder values
     #[test]
     fn ordinary_text_is_not_touched() {
         for text in [

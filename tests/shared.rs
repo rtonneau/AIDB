@@ -579,6 +579,8 @@ fn a_file_that_git_has_or_that_somebody_changed_does_not_grow() {
 }
 
 // scenario: shared-database/nothing local published
+// scenario: shared-database/file outside the project
+// scenario: shared-database/session id with a folder
 #[test]
 fn what_aidb_writes_in_event_files_names_no_folder_and_no_project() {
     let repo = Repo::new(true);
@@ -1255,6 +1257,7 @@ fn events_that_git_brings_appear_and_those_of_another_branch_disappear() {
 }
 
 /// Changes the event files as git would, between opening them and writing to them.
+// scenario: shared-database/files changed meanwhile
 #[test]
 fn nothing_is_recorded_on_top_of_files_that_git_just_changed() {
     let repo = Repo::new(true);
@@ -1345,6 +1348,7 @@ fn purged(repo: &Repo) -> Vec<String> {
     ids
 }
 
+// scenario: shared-database/git history
 #[test]
 fn a_purge_removes_the_text_from_every_file() {
     let repo = Repo::new(true);
@@ -1511,6 +1515,7 @@ fn a_correction_of_a_purged_event_that_arrives_later_is_redacted() {
     assert_eq!(repo.files(), before);
 }
 
+// scenario: shared-database/text about a purged event
 #[test]
 fn text_about_a_purged_event_is_refused_and_its_status_can_still_change() {
     let repo = Repo::new(true);
@@ -1545,6 +1550,8 @@ fn context() -> aidb::event::Context {
     }
 }
 
+// scenario: shared-database/purge stopped halfway
+// scenario: shared-database/file can't be written
 #[test]
 fn a_purge_that_stops_halfway_changes_nothing_or_is_finished_on_the_next_use() {
     let repo = Repo::new(true);
@@ -1685,11 +1692,13 @@ fn a_command_goes_on_when_another_session_reads_what_git_brought() {
     assert_eq!(repo.json(&["overview"]), overview);
 }
 
+// scenario: shared-database/purge a commit
 #[test]
 fn a_commit_or_a_session_in_a_repo_database_can_not_be_purged() {
     let repo = Repo::new(true);
     repo.decide("Use SQLite");
     let start = repo.record(&["session-start", "--session", "s1"]);
+    let end = repo.record(&["session-end", "--session", "s1"]);
     let before = repo.files();
     let commit = repo.git(&["rev-parse", "--short=12", "HEAD"]);
     let error = repo.fails(&["purge", &commit, "--yes"]);
@@ -1697,8 +1706,10 @@ fn a_commit_or_a_session_in_a_repo_database_can_not_be_purged() {
         error.contains("is a commit. Its text is in git, where aidb would read it again"),
         "{error}"
     );
-    let error = repo.fails(&["purge", &start, "--yes"]);
-    assert!(error.contains("has no text to purge"), "{error}");
+    for id in [start, end] {
+        let error = repo.fails(&["purge", &id, "--yes"]);
+        assert!(error.contains("has no text to purge"), "{error}");
+    }
     assert_eq!(repo.files(), before);
     assert!(repo.run(&["recall", "commit"]).contains("First commit"));
 }
@@ -1745,6 +1756,8 @@ fn other_checkout(repo: &Repo) -> String {
 
 // scenario: shared-database/opt in
 // scenario: shared-database/nothing local published
+// scenario: project-connection/git settings
+// scenario: project-connection/report of the copy
 #[test]
 fn opting_in_copies_the_authored_events_in_order_with_their_links() {
     let repo = Repo::new(false);
@@ -1922,6 +1935,7 @@ fn opting_in_again_or_on_another_branch_gives_each_event_the_same_id() {
     assert!(!holds_secret(&repo));
 }
 
+// scenario: project-connection/event files not shared
 #[test]
 fn opting_in_is_refused_before_anything_is_written() {
     let repo = Repo::new(false);
@@ -1977,6 +1991,7 @@ fn opting_in_is_refused_before_anything_is_written() {
     repo.fails(&["init", "--repo", "--undo"]);
 }
 
+// scenario: project-connection/undo with a repo database
 #[test]
 fn plain_init_keeps_the_repo_database_and_undo_leaves_it_in_place() {
     let repo = Repo::new(false);
@@ -2291,6 +2306,8 @@ fn two_purges_in_one_file_give_a_conflict_that_aidb_points_at() {
     );
 }
 
+// scenario: project-connection/git settings
+// scenario: project-connection/undo with a repo database
 #[test]
 fn opting_in_tells_git_to_leave_the_event_files_as_they_are() {
     let repo = Repo::new(false);

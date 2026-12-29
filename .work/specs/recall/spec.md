@@ -25,6 +25,11 @@ Recall SHALL match entries holding any word of the query, best match first, with
 - WHEN nothing matches
 - THEN recall says so
 
+#### Scenario: only common words
+
+- WHEN a query holds only common words
+- THEN those words are searched
+
 ### Requirement: Scope and limit
 
 Recall SHALL search one project by default and give at most the asked number of results of each sort, five by default.
@@ -42,3 +47,17 @@ Each result MUST show whether it still holds.
 
 - WHEN a result was replaced
 - THEN it shows which decision replaced it
+
+### Requirement: Requirements apart
+
+Recall SHALL list the requirements of living specs apart, after decisions and other entries.
+
+#### Scenario: three lists
+
+- WHEN decisions, notes and requirements match
+- THEN each sort has its own list and requirements come last
+
+#### Scenario: limit of each list
+
+- WHEN more entries of one sort match than the limit
+- THEN the other lists are not shortened by it
