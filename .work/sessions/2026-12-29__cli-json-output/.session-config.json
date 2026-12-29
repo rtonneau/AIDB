@@ -1,0 +1,74 @@
+{
+  "session_id": "2026-12-29__cli-json-output",
+  "feature_name": "cli-json-output",
+  "scratch_dir": ".scratch/tests/2026-12-29__cli-json-output",
+  "created_at": "2026-12-29T08:20:41.857Z",
+  "template_version": 2,
+  "history": [
+    {
+      "at": "2026-12-29T08:20:41.857Z",
+      "event": "session_started",
+      "phase": "grill",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T08:23:02.329Z",
+      "event": "auto_started",
+      "phase": "grill",
+      "detail": {
+        "target": "finish",
+        "steps": "write:grill → plan → write:plan → ship → finish"
+      }
+    },
+    {
+      "at": "2026-12-29T08:23:11.054Z",
+      "event": "grill_written",
+      "phase": "plan-not-started",
+      "files": [
+        "01-grill/resume.md",
+        "01-grill/spec/command-line.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T08:23:11.165Z",
+      "event": "plan_started",
+      "phase": "plan",
+      "files": [
+        "02-plan/plan.md"
+      ]
+    },
+    {
+      "at": "2026-12-29T08:26:24.034Z",
+      "event": "branch_created",
+      "phase": "plan",
+      "detail": {
+        "branch": "feat/cli-json-output",
+        "base": "main"
+      }
+    },
+    {
+      "at": "2026-12-29T08:26:24.052Z",
+      "event": "plan_written",
+      "phase": "ship",
+      "files": [
+        "02-plan/plan.md",
+        "02-plan/tickets/01-json-record-sync.md",
+        "02-plan/tickets/02-json-recall.md",
+        "02-plan/tickets/03-json-overview.md"
+      ],
+      "detail": {
+        "tickets": 3
+      }
+    }
+  ],
+  "start_commit": "c1fa01e55ae61bf505331ab6654cf51905241904",
+  "current_phase": "ship",
+  "git": {
+    "branch": "feat/cli-json-output",
+    "base_branch": "main",
+    "branch_created_at": "2026-12-29T08:26:24.034Z",
+    "pr_url": null
+  }
+}
