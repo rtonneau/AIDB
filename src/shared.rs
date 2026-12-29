@@ -822,9 +822,7 @@ impl Repo {
     ) -> Result<i64> {
         // Changing it would part the session's events from each other.
         ensure!(
-            ctx.session
-                .as_ref()
-                .is_none_or(|id| self.folders_in(id).next().is_none()),
+            ctx.session.as_ref().is_none_or(|id| !self.names_folder(id)),
             "the session id holds a folder of this machine, which must not be committed"
         );
         match event {
@@ -989,6 +987,11 @@ impl Repo {
         // A folder of one name, such as /app, is also a part of other paths.
         self.folders_in(text)
             .any(|folder| folder.trim_start_matches('/').contains('/'))
+    }
+
+    /// Whether a session id can't be committed.
+    pub(crate) fn names_folder(&self, text: &str) -> bool {
+        self.folders_in(text).next().is_some()
     }
 
     fn folders_in(&self, text: &str) -> impl Iterator<Item = &String> {

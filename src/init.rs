@@ -9,7 +9,7 @@ use std::process::Command;
 use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 
-use crate::{project, shared};
+use crate::{gps, project, shared};
 
 const START: &str = "<!-- aidb:start -->";
 const END: &str = "<!-- aidb:end -->";
@@ -84,10 +84,21 @@ pub fn repo(dir: &Path, per_user: &Path) -> Result<()> {
         );
     }
     println!(
-        "Review them before you commit .work/aidb/aidb.db, because everyone who gets the \
-         repository can read it. Any SQLite client shows them in its event table"
+        "Review them, and what is imported next, before you commit .work/aidb/aidb.db, because \
+         everyone who gets the repository can read it. Any SQLite client shows them in its event \
+         table"
     );
+    // After the copy, so that what was recorded at the time comes first, and after the report of
+    // it, which a failure here must not hide.
+    let imported = gps::import(&mut store, dir).context(
+        "the project is connected and its history copied, but the gps sessions were not \
+         imported. Run aidb gps import to try again",
+    );
+    if let Ok(imported) = &imported {
+        println!("{}", imported.text());
+    }
     println!("{NEW_SESSION}");
+    imported?;
     Ok(())
 }
 

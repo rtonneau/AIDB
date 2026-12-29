@@ -797,6 +797,297 @@ fn a_purged_step_or_design_stays_purged_when_it_is_sent_again() {
     }
 }
 
+/// The files of a finished session of this repository that `import` reads.
+const FIXTURE: [(&str, &str); 3] = [
+    (
+        ".session-config.json",
+        include_str!("fixtures/cli-json-output/.session-config.json"),
+    ),
+    (
+        "01-grill/resume.md",
+        include_str!("fixtures/cli-json-output/01-grill/resume.md"),
+    ),
+    (
+        "01-grill/spec/command-line.md",
+        include_str!("fixtures/cli-json-output/01-grill/spec/command-line.md"),
+    ),
+];
+const FINISHED: &str = "2026-12-29__cli-json-output";
+
+impl Repo {
+    fn file(&self, path: &str, text: &str) {
+        let path = self.checkout.join(".work/sessions").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn fixture(&self) {
+        for (name, text) in FIXTURE {
+            self.file(&format!("{FINISHED}/{name}"), text);
+        }
+        // gps keeps this next to the sessions.
+        self.file(".current-session", FINISHED);
+    }
+}
+
+/// The last ticket of the fixture as gps would send it.
+fn finished_ticket() -> Value {
+    json!({
+        "schemaVersion": 1,
+        "session": FINISHED,
+        "event": "ticket_done",
+        "at": "2026-12-29T08:30:59.030Z",
+        "phase": "finish-pending",
+        "detail": { "ticket": "03-json-overview", "commit": "c0212c3" },
+    })
+}
+
+fn imported(steps: usize, decisions: usize) -> String {
+    format!(
+        "Imported from .work/sessions: gps steps: {steps}, decisions from designs: {decisions}, \
+         amended decisions: 0\n"
+    )
+}
+
+// scenario: gps-activity/backfill
+#[test]
+fn import_stores_what_the_sessions_hold_and_a_second_run_adds_nothing() {
+    for shared in [false, true] {
+        let repo = Repo::new(shared);
+        assert_eq!(repo.run(&["gps", "import"]), imported(0, 0));
+        repo.fixture();
+        assert_eq!(repo.run(&["gps", "import"]), imported(16, 1));
+        assert_eq!(repo.run(&["gps", "import"]), imported(0, 0));
+        assert_eq!(repo.kinds(shared).len(), 17);
+        assert_eq!(
+            repo.decisions(),
+            [("cli-json-output".to_owned(), "gps".to_owned())]
+        );
+        let found = repo.json(&["recall", "cli-json-output"]);
+        let reason = found["decisions"][0]["body"].as_str().unwrap();
+        assert!(reason.starts_with("A global `--json` flag."), "{reason}");
+        assert!(!reason.contains("Trade-offs"), "{reason}");
+        for words in ["unsupported command", "03-json-overview"] {
+            assert!(!repo.found(words).is_empty(), "{words}");
+        }
+    }
+}
+
+#[test]
+fn a_step_that_is_recorded_and_imported_is_stored_once() {
+    for shared in [false, true] {
+        let repo = Repo::new(shared);
+        repo.fixture();
+        repo.send(&finished_ticket());
+        assert_eq!(repo.run(&["gps", "import"]), imported(15, 1));
+        assert_eq!(
+            repo.send(&finished_ticket()),
+            "The step was already recorded"
+        );
+        assert_eq!(repo.kinds(shared).len(), 17);
+    }
+
+    // Recorded on one branch and imported on another.
+    let repo = Repo::new(false);
+    repo.run(&["init", "--repo"]);
+    repo.fixture();
+    repo.save();
+    repo.git(&["checkout", "-q", "-b", "left"]);
+    repo.send(&finished_ticket());
+    repo.save();
+    repo.git(&["checkout", "-q", "-b", "right", "HEAD~"]);
+    repo.run(&["gps", "import"]);
+    repo.save();
+    repo.git(&["merge", "-q", "--no-edit", "left"]);
+    assert_eq!(repo.kinds(true).len(), 17);
+    assert_eq!(repo.run(&["gps", "import"]), imported(0, 0));
+}
+
+// scenario: gps-activity/unreadable session
+#[test]
+fn a_session_that_cannot_be_read_is_named_and_the_others_are_imported() {
+    let repo = Repo::new(false);
+    repo.fixture();
+    repo.file("broken/.session-config.json", "{");
+    repo.file("empty/01-grill/resume.md", "# Session: empty\n");
+    // One step that is not as documented leaves out the whole session.
+    let config = json!({ "session_id": "half", "history": [
+        { "at": "2026-12-29T08:00:00Z", "event": "session_started", "phase": "grill" },
+        { "at": "yesterday", "event": "grill_written", "phase": "plan" },
+    ]});
+    repo.file("half/.session-config.json", &config.to_string());
+    let (ok, out, error) = repo.try_run(&["gps", "import"], "");
+    assert!(ok, "{error}");
+    assert_eq!(out, imported(16, 1));
+    for name in ["broken", "empty", "half"] {
+        assert!(
+            error.contains(&format!("session {name} was not imported")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn init_repo_imports_the_sessions_and_says_how_much_it_added() {
+    let repo = Repo::new(false);
+    repo.fixture();
+    repo.send(&finished_ticket());
+    let shown = repo.run(&["init", "--repo"]);
+    assert!(shown.contains("gps steps: 1\n"), "{shown}");
+    assert!(shown.contains(&imported(15, 1)), "{shown}");
+    assert_eq!(repo.kinds(true).len(), 17);
+}
+
+fn config(session: &str) -> String {
+    json!({ "session_id": session, "history": [
+        { "at": "2026-12-29T08:00:00Z", "event": "grill_written", "phase": "plan" },
+    ]})
+    .to_string()
+}
+
+#[test]
+fn what_is_marked_private_in_a_session_file_is_hidden_before_it_is_read() {
+    let repo = Repo::new(false);
+    repo.run(&["init", "--repo"]);
+    repo.file("p/.session-config.json", &config("p"));
+    repo.file(
+        "p/01-grill/resume.md",
+        "# Session: p\n**Size:** Standard\n## Context\n<private>\nalpha\n\
+         ## Architecture & Approach\nbravo\n</private>\n## Architecture & Approach\n\
+         Kept <private>charlie\n## Notes\ndelta\n",
+    );
+    repo.file(
+        "p/01-grill/spec/cart.md",
+        "## ADDED Requirements\n<private>\n### Requirement: echo\n</private>\n\
+         ### Requirement: Shown\n<private>\n## MODIFIED Requirements\n\
+         ### Requirement: foxtrot\n</private>\n",
+    );
+    let shown = repo.run(&["gps", "import"]);
+    assert!(
+        shown.contains("gps steps: 1, decisions from designs: 1,"),
+        "{shown}"
+    );
+    assert!(shown.contains("was left out"), "{shown}");
+    let committed = std::fs::read(repo.committed()).unwrap();
+    let committed = String::from_utf8_lossy(&committed);
+    // Nothing closes the tag before charlie, so it hides the rest of the file.
+    for word in ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"] {
+        assert!(!committed.contains(word), "{word}");
+    }
+    assert!(committed.contains("Kept [private]"));
+    assert!(!repo.found("Shown").is_empty());
+}
+
+#[test]
+fn a_session_without_a_history_is_imported_from_the_times_it_kept() {
+    let repo = Repo::new(false);
+    let config = json!({
+        "session_id": "old",
+        "created_at": "2025-01-01T08:00:00.000Z",
+        "usage": {
+            "plan": { "startedAt": "2025-01-01T09:00:00.000Z" },
+            "03-01-cart": { "startedAt": "2025-01-01T10:00:00.000Z" },
+            "03-notes": { "startedAt": "2025-01-01T10:30:00.000Z" },
+        },
+        "finished_at": "2025-01-01T11:00:00.000Z",
+    });
+    repo.file("old/.session-config.json", &config.to_string());
+    repo.file(
+        "old/01-grill/resume.md",
+        "# Session: old\n**Size:** Standard\n## Architecture & Approach\nA cart\n",
+    );
+    repo.file(
+        "old/01-grill/spec/cart.md",
+        "## ADDED Requirements\n### Requirement: Basket\n",
+    );
+    assert_eq!(repo.run(&["gps", "import"]), imported(4, 1));
+    let found = repo.found("Basket");
+    assert_eq!(found, ["gps plan_started, session old"]);
+    assert!(!repo.found("01-cart").is_empty());
+    assert!(!repo.run(&["overview"]).contains("not finished"));
+    assert_eq!(repo.run(&["gps", "import"]), imported(0, 0));
+}
+
+#[test]
+fn a_rebuilt_history_that_gps_went_on_with_keeps_the_design() {
+    let repo = Repo::new(false);
+    let step = |event: &str, at: &str, backfilled: bool| json!({ "event": event, "at": at, "phase": "plan", "backfilled": backfilled });
+    let config = json!({ "session_id": "old", "history": [
+        step("session_started", "2025-01-01T08:00:00.000Z", true),
+        step("plan_started", "2025-01-01T09:00:00.000Z", true),
+        step("session_finished", "2025-01-01T11:00:00.000Z", false),
+    ] });
+    repo.file("old/.session-config.json", &config.to_string());
+    repo.file(
+        "old/01-grill/resume.md",
+        "# Session: old\n**Size:** Standard\n## Architecture & Approach\nA cart\n",
+    );
+    assert_eq!(repo.run(&["gps", "import"]), imported(3, 1));
+}
+
+#[test]
+fn a_failed_import_does_not_hide_what_init_repo_copied() {
+    let repo = Repo::new(false);
+    repo.send(&finished_ticket());
+    std::fs::create_dir(repo.checkout.join(".work")).unwrap();
+    // A file where the folder of the sessions belongs can't be listed.
+    std::fs::write(repo.checkout.join(".work/sessions"), "").unwrap();
+    let (ok, out, error) = repo.try_run(&["init", "--repo"], "");
+    assert!(!ok);
+    assert!(out.contains("gps steps: 1\n"), "{out}");
+    assert!(out.contains("before you commit"), "{out}");
+    assert!(error.contains("aidb gps import"), "{error}");
+}
+
+#[test]
+fn a_sessions_folder_that_leads_out_of_the_checkout_is_not_read() {
+    let repo = Repo::new(false);
+    let outside = repo.dir.path().join("outside");
+    std::fs::create_dir_all(outside.join("s")).unwrap();
+    std::fs::write(outside.join("s/.session-config.json"), config("s")).unwrap();
+    std::fs::create_dir(repo.checkout.join(".work")).unwrap();
+    let link = repo.checkout.join(".work").join("sessions");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    // A junction needs no rights, which a symbolic link does.
+    #[cfg(windows)]
+    assert!(
+        Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &outside])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let (ok, _, error) = repo.try_run(&["gps", "import"], "");
+    assert!(
+        !ok && error.contains("leads out of the checkout"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_session_id_with_a_local_folder_leaves_out_only_that_session() {
+    let repo = Repo::new(true);
+    let checkout = repo.git(&["rev-parse", "--show-toplevel"]);
+    repo.file("a/.session-config.json", &config(&checkout));
+    repo.file("b/.session-config.json", &config("b"));
+    let (ok, out, error) = repo.try_run(&["gps", "import"], "");
+    assert!(ok, "{error}");
+    assert_eq!(out, imported(1, 0));
+    assert!(error.contains("session a was not imported"), "{error}");
+}
+
+#[test]
+fn the_reports_of_scouts_are_not_a_session() {
+    let repo = Repo::new(false);
+    repo.file("scout-reports/report.md", "Found nothing");
+    let (ok, out, error) = repo.try_run(&["gps", "import"], "");
+    assert!(ok, "{error}");
+    assert_eq!((out, error), (imported(0, 0), String::new()));
+}
+
 /// A per-user database as aidb 0.3.0 made it, with a decision and a session.
 fn from_version_0_3(path: &Path, project: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

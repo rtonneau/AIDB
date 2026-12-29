@@ -97,6 +97,8 @@ enum Cmd {
 enum Gps {
     /// Store one gps step, given as JSON on standard input. See docs/gps.md.
     Record,
+    /// Add the steps of the gps sessions in .work/sessions that are not stored yet.
+    Import,
 }
 
 /// What `sync --json` prints.
@@ -248,6 +250,11 @@ fn main() -> Result<()> {
         Cmd::Mcp => return mcp::serve(path),
         Cmd::Gps(Gps::Record) => {
             println!("{}", gps::record(&path, &cli.dir, &text("-".into())?)?);
+            return Ok(());
+        }
+        Cmd::Gps(Gps::Import) => {
+            let mut store = shared::open(&path, &cli.dir)?;
+            println!("{}", gps::import(&mut store, &cli.dir)?.text());
             return Ok(());
         }
         Cmd::Hook { event } => {

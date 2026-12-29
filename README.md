@@ -80,6 +80,7 @@ It does what `aidb init` does, and also:
 
 - creates `.work/aidb/aidb.db`, which you commit
 - copies this project's decisions, notes, corrections and session summaries there from your per-user database, which stays as it is
+- imports the [gps sessions](docs/gps.md#import) in `.work/sessions/`: their steps, the approved designs and the names of the changed requirements, which are then in the committed file too
 - adds `.work/aidb/local.db*` and `.work/aidb/aidb.db-journal` to `.gitignore`
 - adds `.work/aidb/aidb.db -text merge=aidb` to `.gitattributes`, and tells git how to [merge the file](#merge-branches)
 

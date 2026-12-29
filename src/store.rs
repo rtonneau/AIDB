@@ -149,6 +149,13 @@ impl Store {
             .is_some_and(|repo| event.any_text(|text| repo.mentions_folder(text)))
     }
 
+    /// Whether a session id holds a folder of this machine, so that `append` refuses it.
+    pub(crate) fn names_folder(&self, session: &str) -> bool {
+        self.repo
+            .as_ref()
+            .is_some_and(|repo| repo.names_folder(session))
+    }
+
     /// The id that people see for a row number.
     pub fn name(&self, row: i64) -> rusqlite::Result<String> {
         name(&self.db, self.repo.is_some(), row)
