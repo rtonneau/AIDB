@@ -116,10 +116,34 @@
         "ticket": "02-search-and-agent-specs",
         "commit": "f3f221e"
       }
+    },
+    {
+      "at": "2026-12-29T23:13:13.338Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-project-and-gps-specs.md",
+        "03-implement/03-project-and-gps-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-project-and-gps-specs"
+      }
+    },
+    {
+      "at": "2026-12-29T23:15:03.486Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/03-project-and-gps-specs/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-project-and-gps-specs",
+        "commit": "42e66eb"
+      }
     }
   ],
   "start_commit": "ddcbc2e2d7a9e0b77211b86a4b6c6e834f95fbd0",
-  "current_phase": "ship",
+  "current_phase": "finish-pending",
   "git": {
     "branch": "test/close-spec-gaps",
     "base_branch": "main",

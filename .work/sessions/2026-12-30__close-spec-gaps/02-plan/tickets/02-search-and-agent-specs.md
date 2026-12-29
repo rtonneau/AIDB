@@ -2,6 +2,7 @@
 
 **Acceptance Criteria:**
 - [ ] The new scenarios `recall/three lists`, `recall/limit of each list` and `recall/only common words` are traced to tests that check them
+- [ ] The existing scenarios that the changed requirement keeps, `recall/common words`, `recall/operators in a query` and `recall/nothing found`, are traced to tests that check them
 - [ ] The new scenarios `claude-tools/forms of an id`, `claude-tools/unknown id` and `claude-tools/summary without session` are traced to tests that check them
 - [ ] The new scenarios `secret-filtering/paths and commits` and `secret-filtering/field names of a step` are traced to tests that check them
 - [ ] Every untraced scenario of the living specs recall, file-links, claude-tools, secret-filtering and overview is traced, or is a trace gap with its reason
