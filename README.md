@@ -24,6 +24,7 @@ aidb record problem "Slow start"            # also: finding, question
 aidb record resolve 14 --reason "Cached"    # also: amend, withdraw, replace
 aidb recall why sqlite                      # decisions first, then everything else
 aidb overview
+aidb gps specs                              # the living specs, stored by: aidb gps record-specs
 ```
 
 ### Decisions about a file
@@ -79,7 +80,7 @@ aidb init --repo
 It does what `aidb init` does, and also:
 
 - creates `.work/aidb/format`, which marks the project's repo database
-- copies this project's decisions, notes, corrections and session summaries from your per-user database to event files in `.work/aidb/events/`. The per-user database stays as it is
+- copies this project's decisions, notes, corrections, session summaries and requirement versions from your per-user database to event files in `.work/aidb/events/`. The per-user database stays as it is
 - imports the [gps sessions](docs/gps.md#import) in `.work/sessions/`: their steps, the approved designs and the names of the changed requirements, which are then in the event files too
 - adds `.work/aidb/local.db*` to `.gitignore`
 - adds `.work/aidb/events/*.jsonl -text -filter` to `.gitattributes`, so that git leaves the files as aidb wrote them
@@ -92,7 +93,7 @@ It works only in a git repository, and not when git ignores the format file or t
 
 ### What is published
 
-Everyone who can read the repository can read the event files once you push them. For each decision, note, correction and summary, they hold:
+Everyone who can read the repository can read the event files once you push them. For each decision, note, correction, summary and requirement version of the [living specs](docs/gps.md#living-specs), they hold:
 
 - the text: titles, reasons, details and topics
 - the time, the session id and the git commit that was checked out
@@ -138,7 +139,7 @@ Events can't be edited later, so aidb replaces secrets with `[private]` before i
 
 It can't recognize a password in an ordinary sentence. If one gets in anyway, use `aidb purge`.
 
-For scripts, `record`, `recall`, `sync` and `overview` accept `--json`. See [JSON output](docs/json.md).
+For scripts, `record`, `recall`, `sync`, `overview` and `gps specs` accept `--json`. See [JSON output](docs/json.md).
 
 ## Query it from outside
 
@@ -150,6 +151,8 @@ For scripts, `record`, `recall`, `sync` and `overview` accept `--json`. See [JSO
 | `history` | commit, decision and note |
 | `decisions` | decision, with `in_force` and what replaced it |
 | `activity` | project, month and kind |
+| `requirements` | version of a requirement, with `in_force`, its session and its spec file in `paths` |
+| `specs` | capability in force, with its purpose and the number of requirements in force |
 
 ```sql
 SELECT project, at, title FROM decisions WHERE in_force = 1 ORDER BY at DESC;
