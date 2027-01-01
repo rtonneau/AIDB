@@ -492,18 +492,28 @@ fn a_commit_brings_one_reminder() {
     assert_eq!(answer["hookEventName"], "PostToolUse");
     let text = answer["additionalContext"].as_str().unwrap();
     assert!(text.contains("session id s1"));
+    assert!(text.contains("session_summary"), "{text}");
     cli.commit("And again");
     assert_eq!(cli.remind("PostToolUse"), "", "it does not nag");
     assert!(cli.run(&["overview"]).contains("And again"));
 }
 
+// scenario: session-hooks/commit without summary
 #[test]
-fn a_recorded_decision_keeps_the_reminder_away() {
+fn a_recorded_decision_does_not_stop_the_summary_reminder() {
     let cli = Cli::new();
     cli.hook("session-start", "startup");
     cli.run(&["record", "decision", "Use SQLite", "--reason", "Local"]);
     cli.commit("Switch to SQLite");
-    assert_eq!(cli.remind("PostToolUse"), "");
+    let answer: Value = serde_json::from_str(&cli.remind("PostToolUse")).unwrap();
+    let text = answer["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("session_summary"), "{text}");
+    assert!(
+        !text.contains("decision"),
+        "a decision was recorded just now: {text}"
+    );
 }
 
 // scenario: secret-filtering/caller is told

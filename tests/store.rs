@@ -1,7 +1,7 @@
 use aidb::event::{Change, Context, Event, NoteType};
 use aidb::gps::Step;
 use aidb::recall::Scope;
-use aidb::reminder::Occasion;
+use aidb::reminder::{Occasion, Reminder};
 use aidb::store::{Commit, Store};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::Connection;
@@ -751,23 +751,92 @@ fn reminders_wait_ten_minutes_after_a_start_a_record_or_a_reminder() {
             .reminder_due("p", session, Occasion::Prompt, now)
             .unwrap()
     };
-    assert!(!due("s1", 5));
-    assert!(due("s1", 11));
-    assert!(!due("s1", 20));
-    assert!(due("s2", 20), "each session has its own reminders");
-    assert!(due("s1", 22));
+    assert_eq!(due("s1", 5), None);
+    assert_eq!(due("s1", 11), Some(Reminder::Decision));
+    assert_eq!(due("s1", 20), None);
+    assert_eq!(
+        due("s2", 20),
+        Some(Reminder::Decision),
+        "each session has its own reminders"
+    );
+    assert_eq!(due("s1", 22), Some(Reminder::Decision));
     let other = Context {
         session: Some("s2".into()),
         ..ctx("p")
     };
     db.store.append(&other, &decision("A", None)).unwrap();
+    let own = Context {
+        session: Some("s4".into()),
+        ..ctx("p")
+    };
+    db.store.append(&own, &decision("B", None)).unwrap();
     let mut due = |s: &str| {
         db.store
             .reminder_due("p", s, Occasion::Commit, start)
             .unwrap()
     };
-    assert!(!due("s2"));
-    assert!(due("s3"), "a record of another session does not count");
+    assert_eq!(
+        due("s4"),
+        Some(Reminder::Summary),
+        "a decision does not stop the summary reminder"
+    );
+    assert_eq!(
+        due("s3"),
+        Some(Reminder::Both),
+        "a record of another session does not count"
+    );
+}
+
+// scenario: session-hooks/commit without summary
+#[test]
+fn a_commit_asks_for_a_summary_when_none_is_recent() {
+    let mut db = db();
+    let in_session = |id: &str| Context {
+        session: Some(id.into()),
+        ..ctx("p")
+    };
+    db.store
+        .append(&in_session("s1"), &Event::SessionStarted)
+        .unwrap();
+    db.store
+        .append(&in_session("s1"), &decision("A", None))
+        .unwrap();
+    db.store
+        .append(
+            &in_session("s2"),
+            &Event::SessionSummary {
+                summary: "Done".into(),
+            },
+        )
+        .unwrap();
+    let now = Timestamp::now();
+    let mut commit = |s: &str, minutes: i64| {
+        db.store
+            .reminder_due(
+                "p",
+                s,
+                Occasion::Commit,
+                now + SignedDuration::from_mins(minutes),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        commit("s1", 0),
+        Some(Reminder::Summary),
+        "a decision does not stop it"
+    );
+    assert_eq!(commit("s1", 5), None, "reminded a moment ago");
+    assert_eq!(
+        commit("s1", 11),
+        Some(Reminder::Both),
+        "the decision is old now"
+    );
+    assert_eq!(commit("s2", 0), None, "a recent summary keeps it quiet");
+    assert_eq!(
+        commit("s2", 11),
+        Some(Reminder::Both),
+        "later commits ask for a summary that covers them"
+    );
 }
 
 #[test]
@@ -786,7 +855,10 @@ fn a_database_from_version_1_is_upgraded() {
     let mut store = Store::open(&old.dir.path().join("aidb.db")).unwrap();
     assert!(store.overview("p").unwrap().contains("Kept"));
     let now = Timestamp::now() + SignedDuration::from_hours(1);
-    assert!(store.reminder_due("p", "s", Occasion::Prompt, now).unwrap());
+    assert_eq!(
+        store.reminder_due("p", "s", Occasion::Prompt, now).unwrap(),
+        Some(Reminder::Decision)
+    );
 }
 
 // scenario: recall/summary replaced

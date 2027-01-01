@@ -61,7 +61,7 @@ It adds the following, and keeps everything else in those files:
 
 Start a new session and approve the `aidb` server when Claude Code asks. The first time Claude uses a tool, it asks for permission as for any other tool.
 
-Claude gets the reminder when you send a message or when it makes a git commit, but only if nothing was recorded in the last 10 minutes. You don't see it in the conversation.
+Claude gets the reminder when you send a message or when it makes a git commit, but only if nothing was recorded in the last 10 minutes. After a commit it is also reminded to record a session summary when none was recorded in the last 10 minutes, even if a decision was. It is reminded at most once every 10 minutes, and you don't see it in the conversation.
 
 The three files belong to the project, so commit them if you want worktrees and other checkouts to be connected too. They call `aidb` by name, so it must be on the PATH there.
 
