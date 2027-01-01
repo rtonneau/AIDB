@@ -43,6 +43,14 @@ _Avoid_: recap, digest
 What aidb works out about a session from its own records when it is read: the commits made during the session, and the decisions, notes and gps steps recorded in it. It is never stored.
 _Avoid_: auto-summary, generated summary
 
+**Schema version**:
+The version of the tables of a database file, per-user or local, kept in SQLite's `user_version`. It differs from the format of the event files.
+_Avoid_: database version, format
+
+**Migration**:
+The step that brings a database from one schema version to the next, changing only the state that differs, starting from what the database already holds.
+_Avoid_: upgrade script, rescan, rebuild
+
 **Recap**:
 A page about a time range: its sessions with their summary or digest, and the decisions, notes, gps sessions and commits of that range.
 _Avoid_: summary, report, digest

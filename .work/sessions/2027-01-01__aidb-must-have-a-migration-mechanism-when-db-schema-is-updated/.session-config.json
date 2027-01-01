@@ -1,0 +1,74 @@
+{
+  "session_id": "2027-01-01__aidb-must-have-a-migration-mechanism-when-db-schema-is-updated",
+  "feature_name": "aidb must have a migration mechanism when db schema is updated so that a project is not fully rescanned when upgrading aidb",
+  "scratch_dir": ".scratch/tests/2027-01-01__aidb-must-have-a-migration-mechanism-when-db-schema-is-updated",
+  "created_at": "2027-01-01T13:51:20.352Z",
+  "template_version": 2,
+  "history": [
+    {
+      "at": "2027-01-01T13:51:20.352Z",
+      "event": "session_started",
+      "phase": "grill",
+      "files": [
+        "01-grill/resume.md"
+      ]
+    },
+    {
+      "at": "2027-01-01T14:09:49.319Z",
+      "event": "auto_started",
+      "phase": "grill",
+      "detail": {
+        "target": "finish",
+        "steps": "write:grill → plan → write:plan → ship → finish"
+      }
+    },
+    {
+      "at": "2027-01-01T14:10:07.557Z",
+      "event": "grill_written",
+      "phase": "plan-not-started",
+      "files": [
+        "01-grill/resume.md",
+        "01-grill/spec/event-log.md"
+      ]
+    },
+    {
+      "at": "2027-01-01T14:10:07.666Z",
+      "event": "plan_started",
+      "phase": "plan",
+      "files": [
+        "02-plan/plan.md"
+      ]
+    },
+    {
+      "at": "2027-01-01T15:37:19.260Z",
+      "event": "branch_created",
+      "phase": "plan",
+      "detail": {
+        "branch": "feat/schema-migrations",
+        "base": "main"
+      }
+    },
+    {
+      "at": "2027-01-01T15:37:19.279Z",
+      "event": "plan_written",
+      "phase": "ship",
+      "files": [
+        "02-plan/plan.md",
+        "02-plan/tickets/01-migration-chain.md",
+        "02-plan/tickets/02-stable-content-hash.md",
+        "02-plan/tickets/03-fixture-databases.md"
+      ],
+      "detail": {
+        "tickets": 3
+      }
+    }
+  ],
+  "start_commit": "a5f47fa056c6009d49070b252081b0529eba8827",
+  "current_phase": "ship",
+  "git": {
+    "branch": "feat/schema-migrations",
+    "base_branch": "main",
+    "branch_created_at": "2027-01-01T15:37:19.260Z",
+    "pr_url": null
+  }
+}
