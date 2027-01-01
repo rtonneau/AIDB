@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::event::{Context, Event};
 use crate::project::{self, Project};
-use crate::reminder::Occasion;
+use crate::reminder::{Occasion, Reminder};
 use crate::shared;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -80,15 +80,32 @@ pub fn run(db: &Path, moment: Moment, mut input: impl Read) -> Result<String> {
                 Occasion::Prompt
             };
             let id = &input.session_id;
-            let due = store.reminder_due(&ctx.project, id, occasion, Timestamp::now())?;
-            if !due {
+            let Some(due) = store.reminder_due(&ctx.project, id, occasion, Timestamp::now())?
+            else {
                 return Ok(String::new());
-            }
-            let text = format!(
+            };
+            let summary = format!(
+                "AIDB reminder: no session_summary was recorded since this work. Record one now \
+                 with the aidb record tool, kind session_summary and session id {id}, saying what \
+                 this session changed and what is left. The latest one replaces earlier ones."
+            );
+            let decision = format!(
                 "AIDB reminder: nothing was recorded in the project memory recently. If you or \
                  the user made a decision since then, record it now with its reason, using the \
-                 aidb record tool and session id {id}. Otherwise carry on, and don't mention this."
+                 aidb record tool and session id {id}."
             );
+            let text = match due {
+                Reminder::Decision => {
+                    format!("{decision} Otherwise carry on, and don't mention this.")
+                }
+                Reminder::Summary => {
+                    format!("{summary} Otherwise carry on, and don't mention this.")
+                }
+                Reminder::Both => format!(
+                    "{summary} If you or the user made a decision since the last records, record it \
+                     too with its reason. Otherwise carry on, and don't mention this."
+                ),
+            };
             Ok(json!({ "hookSpecificOutput": {
                 "hookEventName": name, "additionalContext": text
             } })

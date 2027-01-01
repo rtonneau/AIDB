@@ -1,3 +1,4 @@
+pub mod digest;
 pub mod event;
 pub mod gps;
 pub mod hook;
@@ -7,6 +8,7 @@ pub mod overview;
 pub mod paths;
 pub mod project;
 pub mod recall;
+pub mod recap;
 pub mod reminder;
 pub mod report;
 mod secret;

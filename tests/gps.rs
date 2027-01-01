@@ -1376,7 +1376,7 @@ fn a_database_of_version_0_3_is_copied_before_it_is_upgraded_and_purge_deletes_t
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap()
     };
-    assert_eq!((version(&db), version(&backup)), (4, 2));
+    assert_eq!((version(&db), version(&backup)), (5, 2));
     assert_eq!(state(&backup), before);
     repo.send(&ticket_done());
 

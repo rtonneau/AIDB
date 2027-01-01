@@ -11,8 +11,12 @@ use crate::store::Store;
 
 /// Claude Code cuts hook output off at 10,000 characters. This leaves room for more.
 pub const MAX_CHARS: usize = 4_000;
-const MAX_TITLE: usize = 100;
+pub(crate) const MAX_TITLE: usize = 100;
 const MAX_PERIODS: usize = 8;
+const MAX_RECENT: usize = 3;
+const MAX_RECENT_LINE: usize = 250;
+/// How many of the newest sessions are looked at for the recent ones.
+const MAX_SCANNED: usize = 50;
 const MAX_SESSIONS: usize = 5;
 const MAX_LATEST: usize = 8;
 const MAX_REPLACED: usize = 5;
@@ -32,6 +36,8 @@ pub struct Overview {
     /// Months when the history is within one year, otherwise years. Newest first.
     pub periods: Vec<Period>,
     pub last_session: Option<LastSession>,
+    /// The latest sessions that have a summary or did something, the newest first.
+    pub recent_sessions: Vec<RecentSession>,
     /// The gps sessions that are not finished, the one with the newest step first.
     pub gps_sessions: Vec<GpsSession>,
     pub latest: Vec<Latest>,
@@ -65,6 +71,16 @@ pub struct Period {
 pub struct LastSession {
     pub at: String,
     pub summary: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecentSession {
+    pub session: String,
+    /// When it ended, or started when it has not.
+    pub at: String,
+    pub summary: Option<String>,
+    /// The digest's text.
+    pub digest: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,8 +128,8 @@ pub struct Open {
 
 const NOT_IN_FORCE: &str = "kind = 'decision' AND status <> 'in force'";
 const OPEN: &str = "kind = 'note' AND status = 'open'";
-/// The living specs are not history: they have a line of their own.
-const NOT_SPECS: &str = "kind NOT IN ('requirement', 'capability')";
+/// What counts as history. The living specs and the session summaries are shown on their own.
+const HISTORY: &str = "kind NOT IN ('requirement', 'capability', 'session_summary')";
 
 impl Store {
     pub fn overview(&self, project: &str) -> Result<String> {
@@ -152,12 +168,15 @@ impl Store {
         writeln!(top, "Events per {label}: {}", parts.join(", "))?;
         top.extend(specs);
 
-        let summary: Vec<_> = self
-            .last_session(project)?
+        let recent: Vec<_> = self
+            .recent_sessions(project)?
             .iter()
-            .map(|s| format!("{}: {}", day(&s.at), clip(&s.summary, 400)))
+            .map(|s| {
+                let text = s.summary.as_deref().unwrap_or(&s.digest);
+                format!("- {}: {}", day(&s.at), clip(text, MAX_RECENT_LINE))
+            })
             .collect();
-        section(&mut top, "Last session", &summary);
+        section(&mut top, "Recent sessions", &recent);
 
         let sessions = self.gps_sessions(project)?;
         let lines = sessions
@@ -238,6 +257,7 @@ impl Store {
             specs: self.spec_counts(project)?,
             periods,
             last_session: self.last_session(project)?,
+            recent_sessions: self.recent_sessions(project)?,
             gps_sessions: self.gps_sessions(project)?,
             latest: self.latest(project)?,
             decisions_in_force: self.in_force(project)?,
@@ -258,7 +278,7 @@ impl Store {
     fn span(&self, project: &str) -> Result<Span> {
         Ok(self.db.query_row(
             &format!(
-                "SELECT count(*), min(at), max(at) FROM entry WHERE project = ?1 AND {NOT_SPECS}"
+                "SELECT count(*), min(at), max(at) FROM entry WHERE project = ?1 AND {HISTORY}"
             ),
             [project],
             |r| {
@@ -283,7 +303,7 @@ impl Store {
         let periods = self.rows(
             &format!(
                 "SELECT substr(at, 1, ?2) AS period, count(*) FROM entry
-                 WHERE project = ?1 AND {NOT_SPECS} GROUP BY period ORDER BY period DESC"
+                 WHERE project = ?1 AND {HISTORY} GROUP BY period ORDER BY period DESC"
             ),
             params![project, len],
             |r| {
@@ -309,6 +329,42 @@ impl Store {
             },
         )?;
         Ok(sessions.into_iter().next())
+    }
+
+    /// The latest sessions that have a summary or did something. A session that has just
+    /// started, such as the one reading the overview, has neither and is left out.
+    pub(crate) fn recent_sessions(&self, project: &str) -> Result<Vec<RecentSession>> {
+        // shortcut: only the newest sessions are looked at, so recent ones with nothing to
+        // show can hide older ones; raise the limit if that happens in practice.
+        let sessions = self.rows(
+            "SELECT id, coalesce(ended_at, started_at) AS at, summary FROM session
+             WHERE project = ?1 ORDER BY at DESC, started_at DESC, id LIMIT ?2",
+            params![project, MAX_SCANNED as i64],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )?;
+        let mut recent = Vec::new();
+        for (session, at, summary) in sessions {
+            let digest = self.digest(&session)?;
+            if summary.is_none() && digest.is_empty() {
+                continue;
+            }
+            recent.push(RecentSession {
+                digest: digest.text(),
+                session,
+                at,
+                summary,
+            });
+            if recent.len() == MAX_RECENT {
+                break;
+            }
+        }
+        Ok(recent)
     }
 
     /// Sessions that no step says are finished.
@@ -342,7 +398,7 @@ impl Store {
     fn latest(&self, project: &str) -> Result<Vec<Latest>> {
         self.rows(
             &format!(
-                "SELECT id, at, kind, title FROM entry e WHERE project = ?1 AND {NOT_SPECS}
+                "SELECT id, at, kind, title FROM entry e WHERE project = ?1 AND {HISTORY}
                    AND NOT (kind = 'activity' AND EXISTS (SELECT 1 FROM event v WHERE v.id = e.id
                        AND json_extract(v.payload, '$.detail.ticket') IS NOT NULL))
                  ORDER BY at DESC, id DESC LIMIT ?2"
@@ -431,7 +487,7 @@ impl Store {
         )?)
     }
 
-    fn rows<T>(
+    pub(crate) fn rows<T>(
         &self,
         sql: &str,
         params: impl Params,
@@ -486,7 +542,7 @@ fn decisions(all: &[InForce], room: usize) -> Result<String> {
     Ok(out)
 }
 
-fn counted_section(out: &mut String, heading: &str, count: i64, mut lines: Vec<String>) {
+pub(crate) fn counted_section(out: &mut String, heading: &str, count: i64, mut lines: Vec<String>) {
     let more = count - lines.len() as i64;
     if more > 0 {
         lines.push(format!("- {more} older not shown"));
@@ -531,7 +587,7 @@ fn by_topic<'a>(topics: impl Iterator<Item = Option<&'a str>>) -> String {
     line
 }
 
-fn day(at: &str) -> &str {
+pub(crate) fn day(at: &str) -> &str {
     at.get(..10).unwrap_or(at)
 }
 

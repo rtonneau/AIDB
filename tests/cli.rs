@@ -272,7 +272,7 @@ fn a_session_is_recorded_from_start_to_end() {
 }
 
 #[test]
-fn the_tools_record_correct_and_recall() {
+fn the_tools_record_correct_recall_and_recap() {
     let cli = Cli::new();
     let decide = |title: &str| {
         let args = json!({ "kind": "decision", "title": title, "body": "why", "topic": "storage" });
@@ -285,6 +285,7 @@ fn the_tools_record_correct_and_recall() {
         ("correct", replace.clone()),
         ("recall", json!({ "query": "postgres" })),
         ("overview", json!({})),
+        ("recap", json!({ "until": "2099-01-01" })),
         ("correct", replace),
         (
             "record",
@@ -295,9 +296,15 @@ fn the_tools_record_correct_and_recall() {
     assert!(answers[1].0.contains("#1 Use Postgres"), "{answers:?}");
     assert!(answers[3].0.contains("REPLACED by #2 Use SQLite"));
     assert!(answers[4].0.contains("## Decisions in force (1)"));
-    assert!(answers[..5].iter().all(|(_, error)| !error));
-    assert!(answers[5..].iter().all(|(_, error)| *error));
-    assert!(answers[5].0.contains("already replaced by #2"));
+    assert!(
+        answers[5]
+            .0
+            .contains("## Decisions replaced (1)\n- #1 Use Postgres\n")
+    );
+    assert_eq!(answers[5].0, cli.run(&["recap", "--until", "2099-01-01"]));
+    assert!(answers[..6].iter().all(|(_, error)| !error));
+    assert!(answers[6..].iter().all(|(_, error)| *error));
+    assert!(answers[6].0.contains("already replaced by #2"));
 }
 
 // scenario: decisions-and-notes/replace while recording
@@ -485,18 +492,28 @@ fn a_commit_brings_one_reminder() {
     assert_eq!(answer["hookEventName"], "PostToolUse");
     let text = answer["additionalContext"].as_str().unwrap();
     assert!(text.contains("session id s1"));
+    assert!(text.contains("session_summary"), "{text}");
     cli.commit("And again");
     assert_eq!(cli.remind("PostToolUse"), "", "it does not nag");
     assert!(cli.run(&["overview"]).contains("And again"));
 }
 
+// scenario: session-hooks/commit without summary
 #[test]
-fn a_recorded_decision_keeps_the_reminder_away() {
+fn a_recorded_decision_does_not_stop_the_summary_reminder() {
     let cli = Cli::new();
     cli.hook("session-start", "startup");
     cli.run(&["record", "decision", "Use SQLite", "--reason", "Local"]);
     cli.commit("Switch to SQLite");
-    assert_eq!(cli.remind("PostToolUse"), "");
+    let answer: Value = serde_json::from_str(&cli.remind("PostToolUse")).unwrap();
+    let text = answer["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("session_summary"), "{text}");
+    assert!(
+        !text.contains("decision"),
+        "a decision was recorded just now: {text}"
+    );
 }
 
 // scenario: secret-filtering/caller is told
@@ -784,13 +801,57 @@ fn other_commands_refuse_json_before_doing_anything() {
         assert!(out.stdout.is_empty(), "{args:?}");
         let error = String::from_utf8(out.stderr).unwrap();
         assert!(
-            error.contains("--json works with record, recall, sync, overview and gps specs"),
+            error.contains("--json works with record, recall, sync, overview, recap and gps specs"),
             "{error}"
         );
     }
     assert!(!cli.home.path().join("new folder").exists());
     assert!(!cli.repo.path().join(".claude").exists());
     assert!(!cli.repo.path().join("CLAUDE.md").exists());
+}
+
+// scenario: command-line/recap as JSON
+#[test]
+fn recap_prints_json_with_every_section() {
+    let cli = Cli::new();
+    cli.run(&["sync"]);
+    cli.run(&["record", "decision", "Use SQLite", "--reason", "Local"]);
+    cli.run(&["record", "problem", "Slow"]);
+    let data = json_of(&cli, &["recap", "--json"]);
+    assert_eq!(data["schemaVersion"], 2);
+    assert_eq!(data["since"], Value::Null);
+    assert!(data["until"].as_str().unwrap().ends_with('Z'), "{data}");
+    for list in [
+        "sessions",
+        "decided",
+        "replaced",
+        "withdrawn",
+        "opened",
+        "resolved",
+        "findings",
+        "gpsSessions",
+        "commits",
+    ] {
+        assert!(data[list].is_array(), "{list}: {data}");
+    }
+    assert_eq!(data["commits"][0]["title"], "First commit");
+    assert_eq!(data["decided"][0]["title"], "Use SQLite");
+    assert_eq!(data["opened"][0]["noteType"], "problem");
+    for item in [&data["commits"][0], &data["decided"][0], &data["opened"][0]] {
+        assert!(item["id"].is_string(), "{item}");
+    }
+    assert_eq!(data["lastSession"], Value::Null);
+
+    let out = cli
+        .command(
+            cli.repo.path(),
+            &["recap", "--since", "yesterday", "--json"],
+        )
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("\"yesterday\" is not a date"), "{error}");
 }
 
 // scenario: command-line/failure with JSON
@@ -829,6 +890,34 @@ fn recall_past_its_limit_answers_in_these_words() {
     }
 }
 
+// scenario: recall/summary found
+#[test]
+fn recall_lists_a_summary_with_its_session() {
+    let cli = Cli::new();
+    cli.run(&[
+        "record",
+        "summary",
+        "Set up storage\nKiwi is left",
+        "--session",
+        "s1",
+    ]);
+    let shown = cli.run(&["recall", "kiwi"]);
+    assert!(
+        shown.starts_with("## Other\n\n#1 Set up storage\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(" | session_summary | done | session s1\n"),
+        "{shown}"
+    );
+    let found = json_of(&cli, &["recall", "kiwi", "--json"]);
+    let summary = &found["others"][0];
+    assert_eq!(summary["kind"], "session_summary");
+    assert_eq!(summary["session"], "s1");
+    assert_eq!(summary["title"], "Set up storage");
+    assert_eq!(summary["body"], "Set up storage\nKiwi is left");
+}
+
 // scenario: command-line/recall as JSON
 #[test]
 fn recall_prints_json() {
@@ -846,6 +935,7 @@ fn recall_prints_json() {
     decide("Apple two");
     cli.run(&["record", "replace", "1", "--by", "2"]);
     cli.run(&["record", "problem", "Apple rot"]);
+    cli.run(&["record", "summary", "Picked a mango", "--session", "s1"]);
     cli.git(&["mv", "src/a.rs", "src/b.rs"]);
     cli.commit("Move a");
 
@@ -870,6 +960,10 @@ fn recall_prints_json() {
     assert_eq!(note["kind"], "note");
     assert_eq!(note["noteType"], "problem");
     assert_eq!(note["paths"], json!([]));
+    assert_eq!(note["session"], Value::Null);
+    let summary = &json_of(&cli, &["recall", "mango", "--json"])["others"][0];
+    assert_eq!(summary["kind"], "session_summary");
+    assert_eq!(summary["session"], "s1");
 
     let all = json_of(&cli, &["recall", "--all", "apple", "--json"]);
     assert_eq!(all["project"], Value::Null);
@@ -967,7 +1061,7 @@ fn a_full_overview_reads_like_this() {
     assert_eq!(
         shown.replace(&found[..7], "MONTH"),
         "# github.com/o/app\n3 events, DAY to DAY\nEvents per month: MONTH: 3\n\n\
-         ## Last session\nDAY: Set up storage\n\n\
+         ## Recent sessions\n- DAY: Set up storage\n\n\
          ## Latest\n- DAY note: Slow start\n- DAY decision: Use SQLite\n\
          - DAY decision: Use Postgres\n\n\
          ## Decisions in force (1)\n- #2 Use SQLite\n\n\
@@ -996,6 +1090,7 @@ fn overview_prints_json_with_complete_lists() {
         "decisionsInForce",
         "notInForce",
         "open",
+        "recentSessions",
     ] {
         assert_eq!(none[list], json!([]), "{list}");
     }
@@ -1013,12 +1108,16 @@ fn overview_prints_json_with_complete_lists() {
         let id = (2 + 2 * n).to_string();
         cli.run(&["record", "withdraw", &id, "--reason", "Gone"]);
     }
-    for n in 0..8 {
+    for n in 0..7 {
         cli.run(&["record", "problem", &format!("Problem {n}")]);
     }
+    // In a session without a summary, which ended before the one with it was recorded. It
+    // opened a problem, so it has a digest: one that did nothing would be left out.
+    cli.run(&["record", "problem", "Problem 7", "--session", "quiet"]);
     cli.run(&[
         "record", "decision", &long, "--reason", "Why", "--topic", "db",
     ]);
+    cli.run(&["record", "session-end", "--session", "quiet"]);
     cli.run(&["record", "summary", &summary, "--session", "s"]);
 
     let data = json_of(&cli, &["overview", "--json"]);
@@ -1028,6 +1127,14 @@ fn overview_prints_json_with_complete_lists() {
     assert_eq!(data["events"]["last"].as_str().unwrap().len(), 20);
     assert_eq!(data["periods"][0]["events"], 17);
     assert_eq!(data["lastSession"]["summary"], summary);
+    let recent = data["recentSessions"].as_array().unwrap();
+    let of = |session: &str| recent.iter().find(|s| s["session"] == session).unwrap();
+    assert_eq!(recent.len(), 2);
+    assert_eq!(of("s")["summary"], summary, "complete");
+    assert_eq!(of("s")["at"], data["lastSession"]["at"]);
+    assert_eq!(of("quiet")["summary"], Value::Null);
+    assert_eq!(of("quiet")["digest"], "opened problem: Problem 7");
+    assert_eq!(of("quiet")["at"].as_str().unwrap().len(), 20);
     assert_eq!(data["latest"].as_array().unwrap().len(), 8);
     assert_eq!(data["latest"][0]["title"], long);
     assert_eq!(data["decisionsInForce"][0]["title"], long);
@@ -1178,6 +1285,14 @@ fn the_server_closes_the_database_after_each_call() {
         // SQLite removes this file when the last program closes the database.
         assert!(db.exists() && !db.with_extension("db-wal").exists());
     }
+    ask(
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+        "name": "recap", "arguments": {} } }),
+    );
+    let answer: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(answer["id"], 4, "{answer}");
+    assert_ne!(answer["result"]["isError"], true, "{answer}");
+    assert!(!db.with_extension("db-wal").exists());
     assert!(child.try_wait().unwrap().is_none(), "the server still runs");
     drop(ask);
     drop(input);

@@ -24,6 +24,8 @@ aidb record problem "Slow start"            # also: finding, question
 aidb record resolve 14 --reason "Cached"    # also: amend, withdraw, replace
 aidb recall why sqlite                      # decisions first, then everything else
 aidb overview
+aidb recap                                  # what happened since the latest session ended
+aidb recap --since 7d                       # also: --since 2026-01-31, --until 2026-02-07
 aidb gps specs                              # the living specs, stored by: aidb gps record-specs
 ```
 
@@ -54,12 +56,12 @@ It adds the following, and keeps everything else in those files:
 | File | What is added |
 |---|---|
 | `.claude/settings.json` | Hooks that show the overview when a session starts or is compacted, record the session's end and new commits, and remind Claude to record decisions |
-| `.mcp.json` | The tools `record`, `correct`, `recall` and `overview` |
+| `.mcp.json` | The tools `record`, `correct`, `recall`, `overview` and `recap` |
 | `CLAUDE.md` | A short instruction to use them |
 
 Start a new session and approve the `aidb` server when Claude Code asks. The first time Claude uses a tool, it asks for permission as for any other tool.
 
-Claude gets the reminder when you send a message or when it makes a git commit, but only if nothing was recorded in the last 10 minutes. You don't see it in the conversation.
+Claude gets the reminder when you send a message or when it makes a git commit, but only if nothing was recorded in the last 10 minutes. After a commit it is also reminded to record a session summary when none was recorded in the last 10 minutes, even if a decision was. It is reminded at most once every 10 minutes, and you don't see it in the conversation.
 
 The three files belong to the project, so commit them if you want worktrees and other checkouts to be connected too. They call `aidb` by name, so it must be on the PATH there.
 
@@ -139,7 +141,7 @@ Events can't be edited later, so aidb replaces secrets with `[private]` before i
 
 It can't recognize a password in an ordinary sentence. If one gets in anyway, use `aidb purge`.
 
-For scripts, `record`, `recall`, `sync`, `overview` and `gps specs` accept `--json`. See [JSON output](docs/json.md).
+For scripts, `record`, `recall`, `sync`, `overview`, `recap` and `gps specs` accept `--json`. See [JSON output](docs/json.md).
 
 ## Query it from outside
 
@@ -148,7 +150,7 @@ For scripts, `record`, `recall`, `sync`, `overview` and `gps specs` accept `--js
 | View | One row for each |
 |---|---|
 | `projects` | project, with its number of events and dates |
-| `history` | commit, decision and note |
+| `history` | commit, decision, note and session summary, the latest of each session |
 | `decisions` | decision, with `in_force` and what replaced it |
 | `activity` | project, month and kind |
 | `requirements` | version of a requirement, with `in_force`, its session and its spec file in `paths` |

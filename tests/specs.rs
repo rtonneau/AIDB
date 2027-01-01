@@ -909,7 +909,7 @@ fn a_database_of_version_0_4_is_upgraded_and_shows_the_same_entries() {
         assert_eq!(before.len(), if shared { 5 } else { 4 });
         to_version_3(&db);
         repo.run(&["overview"]);
-        assert_eq!(version(&db), 4);
+        assert_eq!(version(&db), 5);
         assert_eq!(entries(&db), before);
 
         let backup = db.with_file_name(if shared {

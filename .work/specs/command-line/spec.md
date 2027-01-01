@@ -8,7 +8,7 @@ Record, search and maintain the memory from a terminal.
 
 ### Requirement: Commands
 
-The aidb program SHALL offer record, recall, overview, sync, rebuild, purge, path, init, mcp and hook.
+The aidb program SHALL offer record, recall, overview, recap, sync, rebuild, purge, path, init, mcp and hook.
 
 #### Scenario: purge needs confirmation
 
@@ -41,7 +41,7 @@ The per-user database SHALL be aidb/aidb.db in the local data folder unless --db
 
 ### Requirement: JSON output
 
-The record, recall, sync, overview and gps specs commands SHALL accept --json and then print one JSON object with schemaVersion 2, documented in docs/json.md, where every id is a string. Renaming or removing a field, or changing its type, MUST raise the version.
+The record, recall, sync, overview, recap and gps specs commands SHALL accept --json and then print one JSON object with schemaVersion 2, documented in docs/json.md, where every id is a string. Renaming or removing a field, or changing its type, MUST raise the version.
 
 #### Scenario: recall as JSON
 
@@ -62,6 +62,11 @@ The record, recall, sync, overview and gps specs commands SHALL accept --json an
 
 - WHEN overview is run with --json
 - THEN it prints the overview's sections as data, with complete decision and problem lists
+
+#### Scenario: recap as JSON
+
+- WHEN recap is run with --json
+- THEN it prints every section of the range as data, with nothing left out
 
 #### Scenario: unsupported command
 
