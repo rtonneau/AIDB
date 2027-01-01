@@ -91,6 +91,30 @@
         "ticket": "01-searchable-summaries",
         "commit": "3877c8f"
       }
+    },
+    {
+      "at": "2027-01-01T10:40:37.029Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-digest-and-recent-sessions.md",
+        "03-implement/02-digest-and-recent-sessions/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-digest-and-recent-sessions"
+      }
+    },
+    {
+      "at": "2027-01-01T10:51:26.680Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-digest-and-recent-sessions/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-digest-and-recent-sessions",
+        "commit": "ab3c84a"
+      }
     }
   ],
   "start_commit": "b00458f32e7c770243675127323eeff50998fca3",
