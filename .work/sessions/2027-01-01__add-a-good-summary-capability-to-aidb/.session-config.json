@@ -139,10 +139,34 @@
         "ticket": "03-recap",
         "commit": "bad7997"
       }
+    },
+    {
+      "at": "2027-01-01T11:06:23.495Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/04-summary-reminder.md",
+        "03-implement/04-summary-reminder/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-summary-reminder"
+      }
+    },
+    {
+      "at": "2027-01-01T11:15:36.976Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/04-summary-reminder/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "04-summary-reminder",
+        "commit": "a3de19e"
+      }
     }
   ],
   "start_commit": "b00458f32e7c770243675127323eeff50998fca3",
-  "current_phase": "ship",
+  "current_phase": "finish-pending",
   "git": {
     "branch": "feat/session-recap",
     "base_branch": "main",
