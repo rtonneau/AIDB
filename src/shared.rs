@@ -614,9 +614,29 @@ fn read_files(top: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     Ok(files)
 }
 
-/// A hash of what is in files. A newer Rust may give another one, which only costs a refresh and
-/// a new event file.
-fn hash<T: Hash + ?Sized>(content: &T) -> i64 {
+/// A hash of what is in one file, the same in every build of aidb.
+fn hash(content: &[u8]) -> i64 {
+    fnv(content.iter().copied()).cast_signed()
+}
+
+/// A hash of what is in all event files, the same in every build of aidb.
+fn hash_files(files: &BTreeMap<String, Vec<u8>>) -> i64 {
+    // No file name holds a 0, and the length says where the next file starts.
+    let bytes = files.iter().flat_map(|(name, content)| {
+        let length = (content.len() as u64).to_le_bytes();
+        name.bytes()
+            .chain([0])
+            .chain(length)
+            .chain(content.iter().copied())
+    });
+    fnv(bytes).cast_signed()
+}
+
+/// The hash that aidb 0.6.0 and older stored. Another Rust may give another one.
+// shortcut: it only matches while the standard library hashes as in the build that stored it,
+// otherwise the files are copied once more. Remove it, and `rehash`, when no local file of such
+// a version is left.
+fn old_hash<T: Hash + ?Sized>(content: &T) -> i64 {
     let mut hasher = DefaultHasher::new();
     content.hash(&mut hasher);
     hasher.finish().cast_signed()
@@ -763,7 +783,8 @@ impl Log {
             })?;
         let name = match made {
             Some(name)
-                if self.saved.get(&name).map(hash) == written && !self.is_committed(&name) =>
+                if self.saved.get(&name).map(|bytes| hash(bytes)) == written
+                    && !self.is_committed(&name) =>
             {
                 name
             }
@@ -771,7 +792,7 @@ impl Log {
                 let name = format!("{}.jsonl", random_id(tx)?);
                 tx.execute(
                     "UPDATE progress SET file = ?1, written = ?2",
-                    params![name, hash::<[u8]>(&[])],
+                    params![name, hash(&[])],
                 )?;
                 name
             }
@@ -995,13 +1016,31 @@ fn refresh(store: &mut Store, top: &Path, project: &str) -> Result<()> {
     let moved = tx
         .prepare("SELECT 1 FROM event WHERE project <> ?1")?
         .exists([project])?;
-    if known(&tx)? != Some(hash(&files)) || moved {
+    rehash(&tx, &files)?;
+    if known(&tx)? != Some(hash_files(&files)) || moved {
         let mut log = Log::parse(top, files)?;
         // Git can bring a correction of something that was purged here, or the other way round.
         log.redact(None)?;
         log.save(&tx, None)?;
         copy(&tx, &log, project)?;
-        tx.commit()?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Puts the hash of now where the local file has the old hash of what is in the files, so that a
+/// new aidb alone doesn't copy them again or start another event file.
+fn rehash(tx: &Transaction, files: &BTreeMap<String, Vec<u8>>) -> Result<()> {
+    tx.execute(
+        "UPDATE progress SET content = ?2 WHERE content = ?1",
+        [old_hash(files), hash_files(files)],
+    )?;
+    let made: Option<String> = tx.query_row("SELECT file FROM progress", [], |r| r.get(0))?;
+    if let Some(bytes) = made.and_then(|name| files.get(&name)) {
+        tx.execute(
+            "UPDATE progress SET written = ?2 WHERE written = ?1",
+            [old_hash(bytes), hash(bytes)],
+        )?;
     }
     Ok(())
 }
@@ -1057,7 +1096,10 @@ fn copy(tx: &Transaction, log: &Log, project: &str) -> Result<()> {
     store::rebuild(tx, true)?;
     tx.execute(
         "UPDATE progress SET content = ?1, to_scrub = iif(?2, ?1, to_scrub)",
-        params![hash(&log.saved), events.iter().any(|line| line.purged)],
+        params![
+            hash_files(&log.saved),
+            events.iter().any(|line| line.purged)
+        ],
     )?;
     Ok(())
 }
@@ -1171,7 +1213,7 @@ impl Repo {
         // The local file would otherwise pass for a copy of what git put there, and the event
         // can name one that is gone.
         ensure!(
-            known(tx)? == Some(hash(&log.saved)),
+            known(tx)? == Some(hash_files(&log.saved)),
             "the event files were changed by another program in the meantime, so nothing was \
              recorded. Try again"
         );
@@ -1188,7 +1230,7 @@ impl Repo {
         let order = log.replay();
         let last = order.iter().rev().map(|line| &line.id).take(ids.len());
         if last.eq(ids.iter().rev()) {
-            tx.execute("UPDATE progress SET content = ?1", [hash(&log.saved)])?;
+            tx.execute("UPDATE progress SET content = ?1", [hash_files(&log.saved)])?;
             Ok(())
         } else {
             copy(tx, &log, &self.project)
@@ -1343,10 +1385,14 @@ pub(crate) fn derived(parts: &impl Serialize) -> Result<String> {
     Ok(short_id(fingerprint(&serde_json::to_string(parts)?)))
 }
 
+fn fingerprint(text: &str) -> u64 {
+    fnv(text.bytes())
+}
+
 /// FNV-1a. Not the hasher of the standard library, because every version of aidb must give the
 /// same answer.
-fn fingerprint(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
+    bytes.fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })
 }
