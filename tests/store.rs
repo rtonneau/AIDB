@@ -930,6 +930,30 @@ fn a_database_from_version_4_is_upgraded_and_finds_its_summaries() {
     assert!(old.dir.path().join("aidb.db.v4.bak").is_file());
 }
 
+// scenario: event-log/migration fails
+#[test]
+fn a_migration_that_fails_leaves_the_database_as_it_was() {
+    let mut old = db();
+    old.store
+        .append(&ctx("p"), &decision("Kept", None))
+        .unwrap();
+    // Version 1 had no reminder table, so the migration to version 2 can't make it.
+    old.outside()
+        .pragma_update(None, "user_version", 1)
+        .unwrap();
+    let before = old.state();
+    let error = Store::open(&old.dir.path().join("aidb.db")).err().unwrap();
+    let message = error.to_string();
+    assert!(message.contains("migration 2 (reminders)"), "{message}");
+    assert!(message.contains("report it"), "{message}");
+    let version: i64 = old
+        .outside()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+    assert_eq!(old.state(), before);
+}
+
 // scenario: event-log/atomic append
 #[test]
 fn an_event_whose_state_can_not_be_saved_is_not_logged() {
