@@ -34,3 +34,15 @@ _Avoid_: spec reference, spec path
 **Compaction**:
 Combining the event files into one, which holds the same events.
 _Avoid_: merge, squash
+
+**Session summary**:
+The text an agent records about what a session did and what is left. The latest one recorded for a session counts.
+_Avoid_: recap, digest
+
+**Session digest**:
+What aidb works out about a session from its own records when it is read: the commits made during the session, and the decisions, notes and gps steps recorded in it. It is never stored.
+_Avoid_: auto-summary, generated summary
+
+**Recap**:
+A page about a time range: its sessions with their summary or digest, and the decisions, notes, gps sessions and commits of that range.
+_Avoid_: summary, report, digest
