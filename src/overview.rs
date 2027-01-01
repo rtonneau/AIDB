@@ -333,7 +333,7 @@ impl Store {
 
     /// The latest sessions that have a summary or did something. A session that has just
     /// started, such as the one reading the overview, has neither and is left out.
-    fn recent_sessions(&self, project: &str) -> Result<Vec<RecentSession>> {
+    pub(crate) fn recent_sessions(&self, project: &str) -> Result<Vec<RecentSession>> {
         // shortcut: only the newest sessions are looked at, so recent ones with nothing to
         // show can hide older ones; raise the limit if that happens in practice.
         let sessions = self.rows(
@@ -542,7 +542,7 @@ fn decisions(all: &[InForce], room: usize) -> Result<String> {
     Ok(out)
 }
 
-fn counted_section(out: &mut String, heading: &str, count: i64, mut lines: Vec<String>) {
+pub(crate) fn counted_section(out: &mut String, heading: &str, count: i64, mut lines: Vec<String>) {
     let more = count - lines.len() as i64;
     if more > 0 {
         lines.push(format!("- {more} older not shown"));
@@ -587,7 +587,7 @@ fn by_topic<'a>(topics: impl Iterator<Item = Option<&'a str>>) -> String {
     line
 }
 
-fn day(at: &str) -> &str {
+pub(crate) fn day(at: &str) -> &str {
     at.get(..10).unwrap_or(at)
 }
 

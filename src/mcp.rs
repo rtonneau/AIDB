@@ -114,6 +114,16 @@ struct RecallInput {
     limit: Option<usize>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct RecapInput {
+    /// The start: a date such as 2026-01-31, a UTC time such as 2026-01-31T09:30:00Z or a number
+    /// of days before now such as 7d. The default is when the latest session ended.
+    since: Option<String>,
+    /// The end: a date, which counts to its end, or a UTC time. The default is now.
+    until: Option<String>,
+}
+
 #[tool_router]
 impl Server {
     #[tool(
@@ -131,7 +141,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Search the project's past decisions, and whether they still hold, then commits and notes. Give a path to see what was decided about a file or folder",
+        description = "Search the project's past decisions, and whether they still hold, then commits, notes and session summaries. Give a path to see what was decided about a file or folder",
         annotations(read_only_hint = true)
     )]
     fn recall(&self, Parameters(input): Parameters<RecallInput>) -> Result<String, String> {
@@ -145,6 +155,19 @@ impl Server {
     fn overview(&self) -> Result<String, String> {
         self.open()
             .and_then(|(store, project)| store.overview(&project))
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    #[tool(
+        description = "Tell what happened in the project since the latest session ended, or in a given time range, session by session: decisions, problems, findings, gps steps and commits",
+        annotations(read_only_hint = true)
+    )]
+    fn recap(&self, Parameters(input): Parameters<RecapInput>) -> Result<String, String> {
+        self.open()
+            .and_then(|(store, project)| {
+                let (since, until) = (input.since.as_deref(), input.until.as_deref());
+                Ok(store.recap(&project, since, until)?.text())
+            })
             .map_err(|e| format!("{e:#}"))
     }
 }

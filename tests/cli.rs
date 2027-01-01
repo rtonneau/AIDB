@@ -272,7 +272,7 @@ fn a_session_is_recorded_from_start_to_end() {
 }
 
 #[test]
-fn the_tools_record_correct_and_recall() {
+fn the_tools_record_correct_recall_and_recap() {
     let cli = Cli::new();
     let decide = |title: &str| {
         let args = json!({ "kind": "decision", "title": title, "body": "why", "topic": "storage" });
@@ -285,6 +285,7 @@ fn the_tools_record_correct_and_recall() {
         ("correct", replace.clone()),
         ("recall", json!({ "query": "postgres" })),
         ("overview", json!({})),
+        ("recap", json!({ "until": "2099-01-01" })),
         ("correct", replace),
         (
             "record",
@@ -295,9 +296,15 @@ fn the_tools_record_correct_and_recall() {
     assert!(answers[1].0.contains("#1 Use Postgres"), "{answers:?}");
     assert!(answers[3].0.contains("REPLACED by #2 Use SQLite"));
     assert!(answers[4].0.contains("## Decisions in force (1)"));
-    assert!(answers[..5].iter().all(|(_, error)| !error));
-    assert!(answers[5..].iter().all(|(_, error)| *error));
-    assert!(answers[5].0.contains("already replaced by #2"));
+    assert!(
+        answers[5]
+            .0
+            .contains("## Decisions replaced (1)\n- #1 Use Postgres\n")
+    );
+    assert_eq!(answers[5].0, cli.run(&["recap", "--until", "2099-01-01"]));
+    assert!(answers[..6].iter().all(|(_, error)| !error));
+    assert!(answers[6..].iter().all(|(_, error)| *error));
+    assert!(answers[6].0.contains("already replaced by #2"));
 }
 
 // scenario: decisions-and-notes/replace while recording
@@ -784,13 +791,57 @@ fn other_commands_refuse_json_before_doing_anything() {
         assert!(out.stdout.is_empty(), "{args:?}");
         let error = String::from_utf8(out.stderr).unwrap();
         assert!(
-            error.contains("--json works with record, recall, sync, overview and gps specs"),
+            error.contains("--json works with record, recall, sync, overview, recap and gps specs"),
             "{error}"
         );
     }
     assert!(!cli.home.path().join("new folder").exists());
     assert!(!cli.repo.path().join(".claude").exists());
     assert!(!cli.repo.path().join("CLAUDE.md").exists());
+}
+
+// scenario: command-line/recap as JSON
+#[test]
+fn recap_prints_json_with_every_section() {
+    let cli = Cli::new();
+    cli.run(&["sync"]);
+    cli.run(&["record", "decision", "Use SQLite", "--reason", "Local"]);
+    cli.run(&["record", "problem", "Slow"]);
+    let data = json_of(&cli, &["recap", "--json"]);
+    assert_eq!(data["schemaVersion"], 2);
+    assert_eq!(data["since"], Value::Null);
+    assert!(data["until"].as_str().unwrap().ends_with('Z'), "{data}");
+    for list in [
+        "sessions",
+        "decided",
+        "replaced",
+        "withdrawn",
+        "opened",
+        "resolved",
+        "findings",
+        "gpsSessions",
+        "commits",
+    ] {
+        assert!(data[list].is_array(), "{list}: {data}");
+    }
+    assert_eq!(data["commits"][0]["title"], "First commit");
+    assert_eq!(data["decided"][0]["title"], "Use SQLite");
+    assert_eq!(data["opened"][0]["noteType"], "problem");
+    for item in [&data["commits"][0], &data["decided"][0], &data["opened"][0]] {
+        assert!(item["id"].is_string(), "{item}");
+    }
+    assert_eq!(data["lastSession"], Value::Null);
+
+    let out = cli
+        .command(
+            cli.repo.path(),
+            &["recap", "--since", "yesterday", "--json"],
+        )
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("\"yesterday\" is not a date"), "{error}");
 }
 
 // scenario: command-line/failure with JSON
@@ -1224,6 +1275,14 @@ fn the_server_closes_the_database_after_each_call() {
         // SQLite removes this file when the last program closes the database.
         assert!(db.exists() && !db.with_extension("db-wal").exists());
     }
+    ask(
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+        "name": "recap", "arguments": {} } }),
+    );
+    let answer: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(answer["id"], 4, "{answer}");
+    assert_ne!(answer["result"]["isError"], true, "{answer}");
+    assert!(!db.with_extension("db-wal").exists());
     assert!(child.try_wait().unwrap().is_none(), "the server still runs");
     drop(ask);
     drop(input);

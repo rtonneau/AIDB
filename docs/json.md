@@ -1,6 +1,6 @@
 # JSON output
 
-Add `--json` to `record`, `recall`, `sync`, `overview` or `gps specs` to get one JSON object on standard output, for scripts. The other commands refuse it.
+Add `--json` to `record`, `recall`, `sync`, `overview`, `recap` or `gps specs` to get one JSON object on standard output, for scripts. The other commands refuse it.
 
 ## Version
 
@@ -87,6 +87,30 @@ The sections of the text overview, with nothing left out or shortened. Text in e
 | `open` | every open problem and question: `{id, at, noteType, title}` |
 
 The lists are newest first.
+
+## recap
+
+What happened in a time range, with nothing left out or shortened. Text in every field is complete, and every time is UTC. The range runs from `since` to `until`, both included: by default from the end of the latest session that ended by `until`, or the whole history when none has, to now. `--since` takes a date, a time or a number of days before now such as `7d`, and `--until` a date or a time. A date is a UTC day, from its first second to its last.
+
+```json
+{"schemaVersion":2,"project":"github.com/owner/repo","since":"2026-01-30T18:00:00Z","until":"2026-01-31T12:00:00Z","sessions":[{"session":"6f1c","at":"2026-01-31T10:00:00Z","summary":"Set up storage","digest":"1 commit; decided: Use SQLite"}],"decided":[{"id":"2","at":"2026-01-31T09:30:00Z","title":"Use SQLite"}],"replaced":[],"withdrawn":[],"opened":[{"id":"3","at":"2026-01-31T09:40:00Z","noteType":"problem","title":"Slow start"}],"resolved":[],"findings":[],"gpsSessions":[{"session":"2026-01-31__dark-mode","phase":"ship","at":"2026-01-31T09:45:00Z"}],"commits":[{"id":"4","at":"2026-01-31T09:50:00Z","title":"Add the storage"}],"lastSession":null}
+```
+
+| Field | Meaning |
+|---|---|
+| `project` | the project key |
+| `since`, `until` | the range. `since` is `null` when it covers the whole history |
+| `sessions` | the sessions that ran in the range and have a summary or did something: `{session, at, summary, digest}`, as in the overview's `recentSessions`. A session that ended when the range starts is not one of them |
+| `decided` | the decisions recorded in the range: `{id, at, title}` |
+| `replaced`, `withdrawn` | the decisions replaced, and the decisions and notes withdrawn, in the range: `{id, at, title}`, where `at` is when it happened |
+| `opened` | the problems and questions recorded in the range: `{id, at, noteType, title}` |
+| `resolved` | the problems and questions resolved in the range: `{id, at, title}`, where `at` is when it was resolved |
+| `findings` | the findings recorded in the range: `{id, at, title}` |
+| `gpsSessions` | each gps session with a step in the range: `{session, phase, at}`, with the phase and time of its latest step there |
+| `commits` | the commits made in the range: `{id, at, title}` |
+| `lastSession` | when all the lists are empty, the latest session with a summary or activity, as in `sessions`; otherwise `null` |
+
+The lists are newest first. The text recap stays within 8,000 characters: when the range holds more, the largest sections give way, their oldest lines first, and each says how many it left out. When nothing happened it says `Nothing since <since>` and shows the last session.
 
 ## gps specs
 

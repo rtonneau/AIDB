@@ -1069,3 +1069,259 @@ fn common_words_count_only_when_there_are_no_others() {
         ["What we do with a cache"]
     );
 }
+
+fn days_ago(days: i64) -> String {
+    (Timestamp::now() - SignedDuration::from_hours(24 * days)).to_string()
+}
+
+fn titles(items: &[aidb::recap::Item]) -> Vec<&str> {
+    items.iter().map(|i| i.title.as_str()).collect()
+}
+
+// scenario: recap/no ended session
+#[test]
+fn a_recap_without_an_ended_session_covers_the_whole_history_by_section() {
+    let mut db = db();
+    let at = |minute: u8| in_session("s1", &format!("2026-01-01T10:{minute:02}:00Z"));
+    db.store.append(&at(0), &Event::SessionStarted).unwrap();
+    let old = db
+        .store
+        .append(&at(0), &decision("Use Postgres", None))
+        .unwrap();
+    db.store
+        .append(&at(1), &decision("Use SQLite", Some(old)))
+        .unwrap();
+    let wal = db.store.append(&at(2), &decision("Use WAL", None)).unwrap();
+    db.store.append(&at(3), &withdraw(wal)).unwrap();
+    let problem = db
+        .store
+        .append(&at(4), &note(NoteType::Problem, "Slow"))
+        .unwrap();
+    db.store
+        .append(&at(5), &note(NoteType::Question, "Why?"))
+        .unwrap();
+    let resolve = Event::Correction {
+        target: problem,
+        change: Change::Resolve,
+        reason: "fixed".into(),
+    };
+    db.store.append(&at(6), &resolve).unwrap();
+    db.store
+        .append(&at(7), &note(NoteType::Finding, "Disk is full"))
+        .unwrap();
+    for (minute, phase) in [(8, "plan"), (9, "ship")] {
+        let time = format!("2026-01-01T10:{minute:02}:00Z");
+        let gps = in_session("2026-01-01__dark-mode", &time);
+        db.store.append(&gps, &step(phase, &time)).unwrap();
+    }
+    let commits = [commit_at("a", "2026-01-01T10:10:00Z")];
+    db.store.append_commits("p", &commits).unwrap();
+    db.store.append_commits("other", &commits).unwrap();
+
+    let recap = db.store.recap("p", None, None).unwrap();
+    assert_eq!(recap.since, None);
+    assert_eq!(
+        titles(&recap.decided),
+        ["Use WAL", "Use SQLite", "Use Postgres"]
+    );
+    assert_eq!(titles(&recap.replaced), ["Use Postgres"]);
+    assert_eq!(titles(&recap.withdrawn), ["Use WAL"]);
+    let opened: Vec<_> = recap.opened.iter().map(|n| &n.title).collect();
+    assert_eq!(opened, ["Why?", "Slow"]);
+    assert_eq!(titles(&recap.resolved), ["Slow"]);
+    assert_eq!(titles(&recap.findings), ["Disk is full"]);
+    assert_eq!(recap.gps_sessions.len(), 1);
+    assert_eq!(recap.gps_sessions[0].phase, "ship");
+    assert_eq!(titles(&recap.commits), ["Commit a"]);
+    assert_eq!(recap.sessions.len(), 1);
+    assert_eq!(recap.sessions[0].session, "s1");
+    assert!(recap.last_session.is_none());
+
+    let text = recap.text();
+    assert!(text.contains("\nFrom the start to "), "{text}");
+    for part in [
+        "## Sessions (1)\n- 2026-01-01: ",
+        "## Decisions made (3)\n- #4 Use WAL\n",
+        "## Decisions replaced (1)\n- #2 Use Postgres\n",
+        "## Withdrawn (1)\n- #4 Use WAL\n",
+        "## Problems and questions opened (2)\n- #7 question: Why?\n- #6 problem: Slow\n",
+        "## Resolved (1)\n- #6 Slow\n",
+        "## Findings (1)\n- #9 Disk is full\n",
+        "## gps sessions that moved (1)\n- 2026-01-01__dark-mode: ship\n",
+        "## Commits (1)\n- 2026-01-01 Commit a\n",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+// scenario: recap/given start
+#[test]
+fn a_recap_starts_when_the_latest_session_ended_or_when_asked() {
+    let mut db = db();
+    let session = |id: &str, days| in_session(id, &days_ago(days));
+    db.store
+        .append(&session("old", 10), &Event::SessionStarted)
+        .unwrap();
+    db.store
+        .append(&session("old", 10), &decision("Ten days ago", None))
+        .unwrap();
+    db.store.append(&session("old", 9), &ended()).unwrap();
+    db.store
+        .append(&session("last", 3), &Event::SessionStarted)
+        .unwrap();
+    db.store
+        .append(&session("last", 3), &decision("Three days ago", None))
+        .unwrap();
+    db.store.append(&session("last", 2), &ended()).unwrap();
+    let commits = [
+        commit_at("recent", &days_ago(1)),
+        commit_at("older", &days_ago(8)),
+    ];
+    db.store.append_commits("p", &commits).unwrap();
+
+    let recap = db.store.recap("p", None, None).unwrap();
+    let ended: String = db
+        .outside()
+        .query_row("SELECT ended_at FROM session WHERE id = 'last'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(recap.since.as_deref(), Some(ended.as_str()));
+    assert_eq!(titles(&recap.commits), ["Commit recent"]);
+    assert!(recap.decided.is_empty() && recap.sessions.is_empty());
+
+    // An end alone starts at the latest session that ended by then.
+    let until = days_ago(5);
+    let recap = db.store.recap("p", None, Some(&until)).unwrap();
+    assert!(
+        recap
+            .since
+            .as_deref()
+            .is_some_and(|since| since < until.as_str())
+    );
+    assert_eq!(titles(&recap.commits), ["Commit older"]);
+
+    let recap = db.store.recap("p", Some("7d"), None).unwrap();
+    assert_eq!(titles(&recap.decided), ["Three days ago"]);
+    assert_eq!(titles(&recap.commits), ["Commit recent"]);
+    let sessions: Vec<_> = recap.sessions.iter().map(|s| &s.session).collect();
+    assert_eq!(sessions, ["last"]);
+
+    // A date counts from its first second to its last.
+    let day = [
+        commit_at("before", "2025-12-31T23:59:59Z"),
+        commit_at("first", "2026-01-01T00:00:00Z"),
+        commit_at("last", "2026-01-01T23:59:59Z"),
+        commit_at("after", "2026-01-02T00:00:00Z"),
+    ];
+    db.store.append_commits("p", &day).unwrap();
+    let recap = db
+        .store
+        .recap("p", Some("2026-01-01"), Some("2026-01-01"))
+        .unwrap();
+    assert_eq!(titles(&recap.commits), ["Commit last", "Commit first"]);
+    assert_eq!(recap.until, "2026-01-01T23:59:59Z");
+    let recap = db
+        .store
+        .recap(
+            "p",
+            Some("2026-01-01T13:00:00+01:00"),
+            Some("2026-01-02T01:00:00+01:00"),
+        )
+        .unwrap();
+    assert_eq!(recap.since.as_deref(), Some("2026-01-01T12:00:00Z"));
+    assert_eq!(titles(&recap.commits), ["Commit after", "Commit last"]);
+
+    for (since, until, error) in [
+        (Some("yesterday"), None, "is not a date"),
+        (Some("-3d"), None, "is not a date"),
+        (Some("7"), None, "is not a date"),
+        (Some("2026-01-01T10:00"), None, "is not a date"),
+        (None, Some("7d"), "is not a date"),
+        (Some("2026-01-02"), Some("2026-01-01"), "after its end"),
+    ] {
+        let refused = db.store.recap("p", since, until).unwrap_err().to_string();
+        assert!(refused.contains(error), "{since:?} {until:?}: {refused}");
+    }
+}
+
+// scenario: recap/empty range
+#[test]
+fn an_empty_recap_says_so_and_shows_the_last_session() {
+    let mut db = db();
+    let at = |minute: u8| in_session("done", &format!("2026-01-01T10:{minute:02}:00Z"));
+    db.store.append(&at(0), &Event::SessionStarted).unwrap();
+    db.store
+        .append(&at(1), &decision("Use WAL mode", None))
+        .unwrap();
+    db.store.append(&at(30), &ended()).unwrap();
+    // The session that asks has just started and did nothing yet.
+    let asking = Context {
+        session: Some("asking".into()),
+        ..ctx("p")
+    };
+    db.store.append(&asking, &Event::SessionStarted).unwrap();
+
+    let recap = db.store.recap("p", None, None).unwrap();
+    assert!(recap.is_empty());
+    assert_eq!(recap.last_session.as_ref().unwrap().session, "done");
+    let text = recap.text();
+    assert!(
+        text.contains("\nNothing since 2026-01-01T10:30:00Z.\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\nLast session, 2026-01-01: decided: Use WAL mode\n"),
+        "{text}"
+    );
+}
+
+// scenario: recap/long range
+#[test]
+fn a_long_recap_fits_and_counts_what_it_leaves_out() {
+    let mut db = db();
+    let long = "x".repeat(300);
+    let commits: Vec<_> = (0..300)
+        .map(|i| Commit {
+            sha: format!("c{i}"),
+            at: format!("2026-01-01T{:02}:{:02}:00Z", i / 60, i % 60),
+            title: format!("{i} {long}"),
+        })
+        .collect();
+    db.store.append_commits("p", &commits).unwrap();
+    for i in 0..60 {
+        let session = Context {
+            session: Some(format!("s{i}")),
+            ..ctx("p")
+        };
+        db.store
+            .append(&session, &decision(&format!("{i} {long}"), None))
+            .unwrap();
+        let summary = Event::SessionSummary {
+            summary: long.clone(),
+        };
+        db.store.append(&session, &summary).unwrap();
+    }
+
+    let recap = db.store.recap("p", None, None).unwrap();
+    assert_eq!(recap.commits.len(), 300);
+    assert_eq!(recap.decided.len(), 60);
+    let text = recap.text();
+    assert!(text.chars().count() <= 8_000, "{}", text.chars().count());
+    for (heading, total) in [("Commits", 300), ("Decisions made", 60), ("Sessions", 60)] {
+        let section = text
+            .split_once(&format!("## {heading} ({total})\n"))
+            .unwrap()
+            .1;
+        let section = section.split_once("\n\n").map_or(section, |(s, _)| s);
+        let shown = section.lines().filter(|l| !l.contains("not shown")).count();
+        let last = section.lines().last().unwrap();
+        let hidden: usize = last[2..].split(' ').next().unwrap().parse().unwrap();
+        assert!(last.ends_with("older not shown"), "{last}");
+        assert_eq!(shown + hidden, total, "{heading}");
+    }
+    assert!(
+        text.contains("\n- 2026-01-01 299 x"),
+        "the newest commit is shown"
+    );
+}

@@ -23,7 +23,7 @@ struct Cli {
     /// The project's folder.
     #[arg(short = 'C', long, global = true, default_value = ".")]
     dir: PathBuf,
-    /// Print one JSON object, for scripts. Only for record, recall, sync, overview and gps specs.
+    /// Print one JSON object, for scripts. Only for record, recall, sync, overview, recap and gps specs.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -51,6 +51,15 @@ enum Cmd {
     },
     /// Show the project on one page.
     Overview,
+    /// Tell what happened since the latest session ended, session by session.
+    Recap {
+        /// The start: a date, a UTC time or a number of days before now, such as 7d.
+        #[arg(long)]
+        since: Option<String>,
+        /// The end: a date, which counts to its end, or a UTC time. The default is now.
+        #[arg(long)]
+        until: Option<String>,
+    },
     /// Keep what gps does with the project's memory.
     #[command(subcommand)]
     Gps(Gps),
@@ -231,9 +240,10 @@ fn main() -> Result<()> {
                     | Cmd::Recall { .. }
                     | Cmd::Sync
                     | Cmd::Overview
+                    | Cmd::Recap { .. }
                     | Cmd::Gps(Gps::Specs { .. })
             ),
-        "--json works with record, recall, sync, overview and gps specs"
+        "--json works with record, recall, sync, overview, recap and gps specs"
     );
     let path = match cli.db {
         Some(path) => path,
@@ -328,6 +338,15 @@ fn main() -> Result<()> {
                 println!("{}", to_json(&store.overview_data(&project)?)?);
             } else {
                 print!("{}", store.overview(&project)?);
+            }
+        }
+        Cmd::Recap { since, until } => {
+            let project = Project::find(&cli.dir)?.register(&mut store)?;
+            let recap = store.recap(&project, since.as_deref(), until.as_deref())?;
+            if cli.json {
+                println!("{}", to_json(&recap)?);
+            } else {
+                print!("{}", recap.text());
             }
         }
         Cmd::Gps(Gps::Specs { capability }) => {

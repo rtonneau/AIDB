@@ -7,4 +7,5 @@ AIDB keeps this project's history and decisions. A session starts with its overv
 - Call `record` with kind `decision` as soon as a decision is made, with the reason and what else was considered. Give the files or folders that must follow it in `paths`. If it changes an earlier decision, give that number in `replaces`.
 - Record a `problem` or `question` that stays open, and `correct` it with action `resolve` once it is settled.
 - Record a `session_summary` when a piece of work is done: what changed and what is left.
+- Call `recap` when the user asks what happened since the last session or over some days, or when you pick up work after a break: it lists the sessions, decisions, problems, gps steps and commits of the range.
 - Never record passwords, keys or other secrets. Put anything else that must not be saved between `<private>` and `</private>`.

@@ -24,6 +24,8 @@ aidb record problem "Slow start"            # also: finding, question
 aidb record resolve 14 --reason "Cached"    # also: amend, withdraw, replace
 aidb recall why sqlite                      # decisions first, then everything else
 aidb overview
+aidb recap                                  # what happened since the latest session ended
+aidb recap --since 7d                       # also: --since 2026-01-31, --until 2026-02-07
 aidb gps specs                              # the living specs, stored by: aidb gps record-specs
 ```
 
@@ -54,7 +56,7 @@ It adds the following, and keeps everything else in those files:
 | File | What is added |
 |---|---|
 | `.claude/settings.json` | Hooks that show the overview when a session starts or is compacted, record the session's end and new commits, and remind Claude to record decisions |
-| `.mcp.json` | The tools `record`, `correct`, `recall` and `overview` |
+| `.mcp.json` | The tools `record`, `correct`, `recall`, `overview` and `recap` |
 | `CLAUDE.md` | A short instruction to use them |
 
 Start a new session and approve the `aidb` server when Claude Code asks. The first time Claude uses a tool, it asks for permission as for any other tool.
@@ -139,7 +141,7 @@ Events can't be edited later, so aidb replaces secrets with `[private]` before i
 
 It can't recognize a password in an ordinary sentence. If one gets in anyway, use `aidb purge`.
 
-For scripts, `record`, `recall`, `sync`, `overview` and `gps specs` accept `--json`. See [JSON output](docs/json.md).
+For scripts, `record`, `recall`, `sync`, `overview`, `recap` and `gps specs` accept `--json`. See [JSON output](docs/json.md).
 
 ## Query it from outside
 
