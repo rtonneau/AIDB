@@ -64,4 +64,12 @@ Choose the smallest step that makes the state equal to what `rebuild()` gives:
 
 ## At release
 
-When a release raises `SCHEMA_VERSION`, commit a fixture database of the new version in `tests/fixtures/db/`, made with the regeneration helper: a per-user one and a repo one. The next release then tests its migration from it.
+When a release raises `SCHEMA_VERSION`, commit fixtures of the new version, so that the next release tests its migration from it:
+
+```
+cargo test --test migrations regenerate_fixture -- --ignored
+```
+
+It writes `tests/fixtures/db/v<SCHEMA_VERSION>/`, with a per-user database (`aidb.db`) and a repo one (`repo/.work/aidb/`), and refuses a folder that exists. Never make a fixture of a released version again: it has to hold the state as that release left it.
+
+`tests/migrations.rs` opens every fixture with the current aidb and fails when its state is not what a rebuild gives, so that a change of `apply()` without a migration shows. The events of the fixtures are in `record_events` there. When `apply()` gets a new branch, add an event for it, so that the next fixture has it.
