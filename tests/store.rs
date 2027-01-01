@@ -600,6 +600,75 @@ fn a_database_from_version_1_is_upgraded() {
     assert!(store.reminder_due("p", "s", Occasion::Prompt, now).unwrap());
 }
 
+// scenario: recall/summary replaced
+#[test]
+fn only_the_latest_summary_of_a_session_is_found_and_a_purge_clears_it() {
+    const SECRET: &str = "hunter2correcthorse";
+    let mut db = db();
+    let session = Context {
+        session: Some("s1".into()),
+        ..ctx("p")
+    };
+    let first = Event::SessionSummary {
+        summary: "Tried Postgres".into(),
+    };
+    db.store.append(&session, &first).unwrap();
+    let summary = format!("\nChose SQLite\nKey is {SECRET}");
+    let id = db
+        .store
+        .append(&session, &Event::SessionEnded { summary })
+        .unwrap();
+    // An end without a summary leaves it.
+    let summary = String::new();
+    db.store
+        .append(&session, &Event::SessionEnded { summary })
+        .unwrap();
+
+    let found = |db: &Db, query: &str| -> Vec<(String, String)> {
+        let hits = db.store.recall(Some("p"), query, Scope::Others, 5);
+        hits.unwrap()
+            .into_iter()
+            .map(|hit| (hit.kind, hit.title))
+            .collect()
+    };
+    let latest = [("session_summary".to_owned(), "Chose SQLite".to_owned())];
+    assert_eq!(found(&db, "postgres"), []);
+    assert_eq!(found(&db, "sqlite"), latest);
+    let before = db.state();
+    db.store.rebuild().unwrap();
+    assert_eq!(db.state(), before);
+
+    db.store.purge(id).unwrap();
+    assert_eq!(found(&db, "sqlite postgres hunter2correcthorse"), []);
+    assert!(!db.state().join("\n").contains(SECRET));
+    for file in std::fs::read_dir(db.dir.path()).unwrap() {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains(SECRET));
+    }
+}
+
+#[test]
+fn a_database_from_version_4_is_upgraded_and_finds_its_summaries() {
+    let mut old = db();
+    let session = Context {
+        session: Some("s1".into()),
+        ..ctx("p")
+    };
+    let summary = Event::SessionSummary {
+        summary: "Chose SQLite".into(),
+    };
+    old.store.append(&session, &summary).unwrap();
+    // As version 4 left it, with the summary in the session only.
+    old.outside()
+        .execute_batch("DELETE FROM entry; DELETE FROM entry_text; PRAGMA user_version = 4;")
+        .unwrap();
+    let store = Store::open(&old.dir.path().join("aidb.db")).unwrap();
+    let hits = store.recall(Some("p"), "sqlite", Scope::Others, 5).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].session.as_deref(), Some("s1"));
+    assert!(old.dir.path().join("aidb.db.v4.bak").is_file());
+}
+
 // scenario: event-log/atomic append
 #[test]
 fn an_event_whose_state_can_not_be_saved_is_not_logged() {

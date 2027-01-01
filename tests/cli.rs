@@ -829,6 +829,34 @@ fn recall_past_its_limit_answers_in_these_words() {
     }
 }
 
+// scenario: recall/summary found
+#[test]
+fn recall_lists_a_summary_with_its_session() {
+    let cli = Cli::new();
+    cli.run(&[
+        "record",
+        "summary",
+        "Set up storage\nKiwi is left",
+        "--session",
+        "s1",
+    ]);
+    let shown = cli.run(&["recall", "kiwi"]);
+    assert!(
+        shown.starts_with("## Other\n\n#1 Set up storage\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(" | session_summary | done | session s1\n"),
+        "{shown}"
+    );
+    let found = json_of(&cli, &["recall", "kiwi", "--json"]);
+    let summary = &found["others"][0];
+    assert_eq!(summary["kind"], "session_summary");
+    assert_eq!(summary["session"], "s1");
+    assert_eq!(summary["title"], "Set up storage");
+    assert_eq!(summary["body"], "Set up storage\nKiwi is left");
+}
+
 // scenario: command-line/recall as JSON
 #[test]
 fn recall_prints_json() {
@@ -846,6 +874,7 @@ fn recall_prints_json() {
     decide("Apple two");
     cli.run(&["record", "replace", "1", "--by", "2"]);
     cli.run(&["record", "problem", "Apple rot"]);
+    cli.run(&["record", "summary", "Picked a mango", "--session", "s1"]);
     cli.git(&["mv", "src/a.rs", "src/b.rs"]);
     cli.commit("Move a");
 
@@ -870,6 +899,10 @@ fn recall_prints_json() {
     assert_eq!(note["kind"], "note");
     assert_eq!(note["noteType"], "problem");
     assert_eq!(note["paths"], json!([]));
+    assert_eq!(note["session"], Value::Null);
+    let summary = &json_of(&cli, &["recall", "mango", "--json"])["others"][0];
+    assert_eq!(summary["kind"], "session_summary");
+    assert_eq!(summary["session"], "s1");
 
     let all = json_of(&cli, &["recall", "--all", "apple", "--json"]);
     assert_eq!(all["project"], Value::Null);

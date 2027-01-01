@@ -46,12 +46,14 @@ pub struct Hit {
     pub status: String,
     pub status_note: Option<String>,
     pub replaced_by: Option<(String, String)>,
+    /// The session that recorded it.
+    pub session: Option<String>,
     /// Files and folders that it is about, as they were called when it was recorded.
     pub paths: Vec<String>,
 }
 
 const COLUMNS: &str = "e.id, e.project, e.at, e.kind, e.title, e.body, e.topic, e.status,
-    e.status_note, r.id, r.title, e.paths, e.note_type";
+    e.status_note, r.id, r.title, e.paths, e.note_type, e.session";
 
 fn read_hit(store: &Store, r: &Row) -> rusqlite::Result<Hit> {
     let newer: Option<i64> = r.get(9)?;
@@ -70,6 +72,7 @@ fn read_hit(store: &Store, r: &Row) -> rusqlite::Result<Hit> {
         replaced_by: newer
             .map(|id| Ok::<_, rusqlite::Error>((store.name(id)?, r.get(10)?)))
             .transpose()?,
+        session: r.get(13)?,
         paths: serde_json::from_str(&paths).unwrap_or_default(),
     })
 }

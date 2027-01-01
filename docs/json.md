@@ -30,7 +30,7 @@ Every `record` subcommand prints the same object.
 ## recall
 
 ```json
-{"schemaVersion":2,"project":"github.com/owner/repo","decisions":[{"id":"2","project":"github.com/owner/repo","at":"2026-01-31T09:30:00Z","kind":"decision","noteType":null,"title":"Use SQLite","body":"Local and open to any client","topic":"storage","status":"in force","statusNote":null,"replacedBy":null,"paths":[{"path":"src/db.rs","now":"src/store.rs","exists":true}]}],"others":[],"requirements":[{"id":"5","project":"github.com/owner/repo","at":"2026-01-31T09:30:00Z","kind":"requirement","noteType":null,"title":"storage: Local data","body":"The application SHALL keep its data in one local file.","topic":"storage","status":"in force","statusNote":null,"replacedBy":null,"paths":[{"path":".work/specs/storage/spec.md","now":null,"exists":true}]}],"truncated":false}
+{"schemaVersion":2,"project":"github.com/owner/repo","decisions":[{"id":"2","project":"github.com/owner/repo","at":"2026-01-31T09:30:00Z","session":null,"kind":"decision","noteType":null,"title":"Use SQLite","body":"Local and open to any client","topic":"storage","status":"in force","statusNote":null,"replacedBy":null,"paths":[{"path":"src/db.rs","now":"src/store.rs","exists":true}]}],"others":[],"requirements":[{"id":"5","project":"github.com/owner/repo","at":"2026-01-31T09:30:00Z","session":null,"kind":"requirement","noteType":null,"title":"storage: Local data","body":"The application SHALL keep its data in one local file.","topic":"storage","status":"in force","statusNote":null,"replacedBy":null,"paths":[{"path":".work/specs/storage/spec.md","now":null,"exists":true}]}],"truncated":false}
 ```
 
 | Field | Meaning |
@@ -44,9 +44,10 @@ Each entry:
 | Field | Meaning |
 |---|---|
 | `id`, `project`, `at` | id, project key and UTC time |
-| `kind` | `decision`, `note`, `commit` or `activity`, a [gps step](gps.md). In `requirements`: `requirement` or `capability` |
+| `session` | the session that recorded it, or `null` |
+| `kind` | `decision`, `note`, `commit`, `session_summary` or `activity`, a [gps step](gps.md). Of each session, only the latest summary is found. In `requirements`: `requirement` or `capability` |
 | `noteType` | `finding`, `problem` or `question` for a note, otherwise `null` |
-| `title`, `body`, `topic` | complete text. `body` is a decision's reason, a note's details or the fields of a gps step, and empty for a commit. `topic` can be `null`. A requirement or capability has `<capability>: <name or title>` as its title, its text or purpose as `body` and the capability as `topic` |
+| `title`, `body`, `topic` | complete text. `body` is a decision's reason, a note's details, a whole session summary or the fields of a gps step, and empty for a commit. The `title` of a session summary is its first line, cut at 100 characters. `topic` can be `null`. A requirement or capability has `<capability>: <name or title>` as its title, its text or purpose as `body` and the capability as `topic` |
 | `status` | `in force`, `replaced`, `withdrawn`, `resolved`, `open`, `noted` or `done` |
 | `statusNote` | why it was withdrawn or resolved, or `null` |
 | `replacedBy` | `{id, title}` of the newer decision, or `null` |

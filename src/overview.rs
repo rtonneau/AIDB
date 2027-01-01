@@ -11,7 +11,7 @@ use crate::store::Store;
 
 /// Claude Code cuts hook output off at 10,000 characters. This leaves room for more.
 pub const MAX_CHARS: usize = 4_000;
-const MAX_TITLE: usize = 100;
+pub(crate) const MAX_TITLE: usize = 100;
 const MAX_PERIODS: usize = 8;
 const MAX_SESSIONS: usize = 5;
 const MAX_LATEST: usize = 8;
@@ -112,8 +112,8 @@ pub struct Open {
 
 const NOT_IN_FORCE: &str = "kind = 'decision' AND status <> 'in force'";
 const OPEN: &str = "kind = 'note' AND status = 'open'";
-/// The living specs are not history: they have a line of their own.
-const NOT_SPECS: &str = "kind NOT IN ('requirement', 'capability')";
+/// What counts as history. The living specs and the session summaries are shown on their own.
+const HISTORY: &str = "kind NOT IN ('requirement', 'capability', 'session_summary')";
 
 impl Store {
     pub fn overview(&self, project: &str) -> Result<String> {
@@ -258,7 +258,7 @@ impl Store {
     fn span(&self, project: &str) -> Result<Span> {
         Ok(self.db.query_row(
             &format!(
-                "SELECT count(*), min(at), max(at) FROM entry WHERE project = ?1 AND {NOT_SPECS}"
+                "SELECT count(*), min(at), max(at) FROM entry WHERE project = ?1 AND {HISTORY}"
             ),
             [project],
             |r| {
@@ -283,7 +283,7 @@ impl Store {
         let periods = self.rows(
             &format!(
                 "SELECT substr(at, 1, ?2) AS period, count(*) FROM entry
-                 WHERE project = ?1 AND {NOT_SPECS} GROUP BY period ORDER BY period DESC"
+                 WHERE project = ?1 AND {HISTORY} GROUP BY period ORDER BY period DESC"
             ),
             params![project, len],
             |r| {
@@ -342,7 +342,7 @@ impl Store {
     fn latest(&self, project: &str) -> Result<Vec<Latest>> {
         self.rows(
             &format!(
-                "SELECT id, at, kind, title FROM entry e WHERE project = ?1 AND {NOT_SPECS}
+                "SELECT id, at, kind, title FROM entry e WHERE project = ?1 AND {HISTORY}
                    AND NOT (kind = 'activity' AND EXISTS (SELECT 1 FROM event v WHERE v.id = e.id
                        AND json_extract(v.payload, '$.detail.ticket') IS NOT NULL))
                  ORDER BY at DESC, id DESC LIMIT ?2"

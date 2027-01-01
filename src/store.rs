@@ -12,11 +12,12 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 
 use crate::event::{Change, Context, Event};
+use crate::overview::{MAX_TITLE, clip};
 use crate::secret;
 use crate::shared::{self, Repo};
 use crate::specs::Version;
 
-pub(crate) const SCHEMA_VERSION: i64 = 4;
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 const SCHEMA: &str = include_str!("schema.sql");
 /// What version 2 added.
 const REMINDER: &str = include_str!("reminder.sql");
@@ -677,6 +678,9 @@ fn apply(tx: &Connection, id: i64) -> Result<()> {
                      summary = coalesce(excluded.summary, summary)",
                 params![row.session, row.project, row.at, summary],
             )?;
+            if !summary.trim().is_empty() {
+                insert_summary(tx, id, &row, summary)?;
+            }
         }
         Event::SessionSummary { summary } => {
             tx.execute(
@@ -684,6 +688,7 @@ fn apply(tx: &Connection, id: i64) -> Result<()> {
                  ON CONFLICT (id) DO UPDATE SET summary = excluded.summary",
                 params![row.session, row.project, row.at, summary],
             )?;
+            insert_summary(tx, id, &row, summary)?;
         }
         Event::Commit { title } => insert(tx, id, &row, "commit", None, title, "", None, "done")?,
         Event::Decision {
@@ -833,6 +838,30 @@ fn insert(
     )?
     .execute(params![id, title, body, topic])?;
     Ok(())
+}
+
+/// Puts a session's summary among the entries, in place of its earlier one.
+fn insert_summary(tx: &Connection, id: i64, row: &Row, summary: &str) -> Result<()> {
+    const EARLIER: &str = "FROM entry WHERE kind = 'session_summary' AND session = ?1";
+    tx.prepare_cached(&format!(
+        "DELETE FROM entry_text WHERE rowid IN (SELECT id {EARLIER})"
+    ))?
+    .execute([&row.session])?;
+    tx.prepare_cached(&format!("DELETE {EARLIER}"))?
+        .execute([&row.session])?;
+    let first = summary.trim().lines().next().unwrap_or_default();
+    let title = clip(first, MAX_TITLE);
+    insert(
+        tx,
+        id,
+        row,
+        "session_summary",
+        None,
+        &title,
+        summary,
+        None,
+        "done",
+    )
 }
 
 /// `new` is 0 when a repo database doesn't have the newer decision.

@@ -148,7 +148,7 @@ For scripts, `record`, `recall`, `sync`, `overview` and `gps specs` accept `--js
 | View | One row for each |
 |---|---|
 | `projects` | project, with its number of events and dates |
-| `history` | commit, decision and note |
+| `history` | commit, decision, note and session summary, the latest of each session |
 | `decisions` | decision, with `in_force` and what replaced it |
 | `activity` | project, month and kind |
 | `requirements` | version of a requirement, with `in_force`, its session and its spec file in `paths` |

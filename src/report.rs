@@ -88,13 +88,16 @@ pub struct Recalled {
     pub truncated: bool,
 }
 
-/// One decision, note, commit, gps step, or version of a requirement or capability.
+/// One decision, note, commit, session summary, gps step, or version of a requirement or
+/// capability.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub id: String,
     pub project: String,
     pub at: String,
+    /// The session that recorded it.
+    pub session: Option<String>,
     pub kind: String,
     pub note_type: Option<String>,
     pub title: String,
@@ -303,6 +306,7 @@ fn entry(hit: Hit, ask: &Ask, moved: &Moved) -> Entry {
         id: hit.id,
         project: hit.project,
         at: hit.at,
+        session: hit.session,
         kind: hit.kind,
         note_type: hit.note_type,
         title: hit.title,
@@ -371,6 +375,9 @@ fn write_hit(out: &mut String, hit: &Hit, max_body: usize, show_project: bool) -
     };
     let mut facts = vec![hit.at[..10].to_owned(), hit.kind.clone(), status];
     facts.extend(hit.topic.iter().map(|t| format!("topic {t}")));
+    if hit.kind == "session_summary" {
+        facts.extend(hit.session.iter().map(|s| format!("session {s}")));
+    }
     if show_project {
         facts.push(hit.project.clone());
     }
