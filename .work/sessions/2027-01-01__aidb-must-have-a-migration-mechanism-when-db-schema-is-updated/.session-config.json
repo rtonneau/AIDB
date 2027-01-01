@@ -85,6 +85,30 @@
         "ticket": "01-migration-chain",
         "commit": "f8fa001"
       }
+    },
+    {
+      "at": "2027-01-01T15:48:45.455Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/02-stable-content-hash.md",
+        "03-implement/02-stable-content-hash/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-stable-content-hash"
+      }
+    },
+    {
+      "at": "2027-01-01T15:57:08.976Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/02-stable-content-hash/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "02-stable-content-hash",
+        "commit": "819c34a"
+      }
     }
   ],
   "start_commit": "a5f47fa056c6009d49070b252081b0529eba8827",
