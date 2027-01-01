@@ -2,6 +2,15 @@
 
 All notable changes to this project. Versions follow [semantic versioning](https://semver.org/).
 
+## 0.6.0 (2027-01-01)
+
+- New `aidb recap [--since] [--until] [--json]` and MCP tool `recap`: what happened since the last session ended (or in a given range), session by session, with decisions, notes, gps sessions and commits.
+- A session without a written summary now shows a digest worked out from its commits and records.
+- The overview shows the three most recent sessions (summary or digest) instead of only the last summary; its JSON gains `recentSessions`.
+- `aidb recall` finds session summaries (the latest of each session); recall JSON entries gain a `session` field.
+- After a commit, Claude is reminded to record a session summary when none was recorded in the last 10 minutes.
+- The database format is now version 5: existing databases are rebuilt once on first use (a backup is kept), and older aidb versions cannot open them afterwards.
+
 ## 0.5.0 (2026-12-29)
 
 - `aidb gps record-specs` stores the living specs of a project (`.work/specs/<capability>/spec.md`): one version for each text a requirement had, and one for each title and purpose of a capability. The spec files stay the original; sending the same specs again stores nothing.
