@@ -67,6 +67,30 @@
       "detail": {
         "tickets": 4
       }
+    },
+    {
+      "at": "2027-01-01T10:33:32.850Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/01-searchable-summaries.md",
+        "03-implement/01-searchable-summaries/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-searchable-summaries"
+      }
+    },
+    {
+      "at": "2027-01-01T10:40:33.715Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/01-searchable-summaries/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-searchable-summaries",
+        "commit": "3877c8f"
+      }
     }
   ],
   "start_commit": "b00458f32e7c770243675127323eeff50998fca3",
@@ -76,5 +100,6 @@
     "base_branch": "main",
     "branch_created_at": "2027-01-01T10:33:25.269Z",
     "pr_url": null
-  }
+  },
+  "ship_mode": "delegate"
 }
