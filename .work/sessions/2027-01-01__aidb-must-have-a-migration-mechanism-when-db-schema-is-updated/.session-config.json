@@ -61,6 +61,30 @@
       "detail": {
         "tickets": 3
       }
+    },
+    {
+      "at": "2027-01-01T15:37:24.534Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/01-migration-chain.md",
+        "03-implement/01-migration-chain/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-migration-chain"
+      }
+    },
+    {
+      "at": "2027-01-01T15:48:40.788Z",
+      "event": "ticket_done",
+      "phase": "ship",
+      "files": [
+        "03-implement/01-migration-chain/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "01-migration-chain",
+        "commit": "f8fa001"
+      }
     }
   ],
   "start_commit": "a5f47fa056c6009d49070b252081b0529eba8827",
@@ -70,5 +94,6 @@
     "base_branch": "main",
     "branch_created_at": "2027-01-01T15:37:19.260Z",
     "pr_url": null
-  }
+  },
+  "ship_mode": "delegate"
 }
