@@ -71,6 +71,8 @@ After you install a newer aidb, run `aidb init` again in each project to get its
 
 To install a newer version of aidb on Windows, first close your Claude Code sessions, because Windows can't replace a program that is running.
 
+Upgrades after aidb 0.6.0 migrate your database in place on first use, and copy the per-user one first. See [Upgrading](docs/gps.md#upgrading).
+
 ## Keep the memory in the repository
 
 A project can keep its memory in git, so that other clones and branches have it too:

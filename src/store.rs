@@ -118,18 +118,7 @@ impl Store {
                 tx.execute_batch(GUARD)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
-            1..SCHEMA_VERSION => {
-                for (added_in, sql) in [(2, REMINDER), (3, DERIVED), (4, SPECS)] {
-                    if version < added_in {
-                        tx.execute_batch(sql)?;
-                    }
-                }
-                if self.repo.is_some() {
-                    tx.execute_batch(shared::LOCAL_SPECS)?;
-                }
-                rebuild(&tx, self.repo.is_some())?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            }
+            1..SCHEMA_VERSION => migrate(&tx, self.repo.is_some(), version, &MIGRATIONS)?,
             SCHEMA_VERSION => {}
             newer => bail!("the database has version {newer}, which needs a newer aidb"),
         }
@@ -613,17 +602,103 @@ fn check_target(
     Ok(())
 }
 
+/// One step of the migration chain: it takes a database of version `version - 1` to `version`.
+/// See docs/migrations.md.
+struct Migration {
+    version: i64,
+    name: &'static str,
+    /// Changes the schema or the state, in the transaction of the upgrade. The flag says whether
+    /// the database is the local file of a repo database. Gives true when the whole state has to
+    /// be rebuilt after the chain.
+    run: fn(&Connection, bool) -> Result<bool>,
+}
+
+/// The migrations, oldest first. The last one is at `SCHEMA_VERSION`.
+const MIGRATIONS: [Migration; 4] = [
+    Migration {
+        version: 2,
+        name: "reminders",
+        run: |tx, _| {
+            tx.execute_batch(REMINDER)?;
+            Ok(true)
+        },
+    },
+    Migration {
+        version: 3,
+        name: "derived ids",
+        run: |tx, _| {
+            tx.execute_batch(DERIVED)?;
+            Ok(true)
+        },
+    },
+    Migration {
+        version: 4,
+        name: "specs",
+        run: |tx, in_repo| {
+            tx.execute_batch(SPECS)?;
+            if in_repo {
+                tx.execute_batch(shared::LOCAL_SPECS)?;
+            }
+            Ok(true)
+        },
+    },
+    Migration {
+        version: 5,
+        name: "session summaries as entries",
+        run: |_, _| Ok(true),
+    },
+];
+
+/// Runs the migrations above version `from` in order, then one full rebuild when one of them asked
+/// for it, and sets `user_version`. The caller holds the transaction, so that a failure changes
+/// nothing.
+fn migrate(tx: &Connection, in_repo: bool, from: i64, migrations: &[Migration]) -> Result<()> {
+    let failed = |what: String| {
+        format!(
+            "{what} failed, so the database is left at version {from}. This is a bug in aidb: \
+             please report it"
+        )
+    };
+    let mut full = false;
+    let mut last = None;
+    for step in migrations.iter().filter(|step| step.version > from) {
+        let what = || failed(format!("migration {} ({})", step.version, step.name));
+        full |= (step.run)(tx, in_repo).with_context(what)?;
+        tx.pragma_update(None, "user_version", step.version)
+            .with_context(what)?;
+        last = Some(step);
+    }
+    if full && let Some(step) = last {
+        rebuild(tx, in_repo).with_context(|| {
+            failed(format!(
+                "the rebuild after migration {} ({})",
+                step.version, step.name
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 pub(crate) fn rebuild(tx: &Connection, in_repo: bool) -> Result<usize> {
     tx.execute_batch(
         "DELETE FROM entry; DELETE FROM session; DELETE FROM project_link; DELETE FROM entry_text;",
     )?;
+    replay(tx, in_repo, None)
+}
+
+/// Applies again the events of these kinds, or all of them, in replay order. The caller first
+/// clears the rows that they make.
+fn replay(tx: &Connection, in_repo: bool, kinds: Option<&[&str]>) -> Result<usize> {
+    let kinds = kinds.map(serde_json::to_string).transpose()?;
     let ids: Vec<i64> = tx
         .prepare(if in_repo {
-            "SELECT event FROM stable_id ORDER BY turn"
+            "SELECT s.event FROM stable_id s LEFT JOIN event e ON e.id = s.event
+             WHERE ?1 IS NULL OR e.kind IN (SELECT value FROM json_each(?1)) ORDER BY s.turn"
         } else {
-            "SELECT id FROM event ORDER BY id"
+            "SELECT id FROM event
+             WHERE ?1 IS NULL OR kind IN (SELECT value FROM json_each(?1)) ORDER BY id"
         })?
-        .query_map([], |r| r.get(0))?
+        .query_map([kinds], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for id in &ids {
         apply(tx, *id).with_context(|| {
@@ -901,4 +976,296 @@ fn correct(tx: &Connection, target: i64, change: &Change, reason: &str) -> Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::bail;
+    use rusqlite::Connection;
+
+    use super::{Migration, Store, migrate, replay, write};
+    use crate::event::{Context, Event};
+
+    const SESSION_KINDS: [&str; 3] = ["session_started", "session_ended", "session_summary"];
+
+    fn in_session(id: &str) -> Context {
+        Context {
+            project: "p".into(),
+            session: Some(id.into()),
+            ..Context::default()
+        }
+    }
+
+    /// The rows of the state, as a rebuild makes them.
+    fn state(db: &Connection) -> Vec<String> {
+        let mut all = Vec::new();
+        for table in ["entry", "session", "project_link", "entry_text"] {
+            let mut stmt = db
+                .prepare(&format!("SELECT rowid, * FROM {table} ORDER BY rowid"))
+                .unwrap();
+            let columns = stmt.column_count();
+            let rows = stmt
+                .query_map([], |r| {
+                    (0..columns)
+                        .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap();
+            all.extend(rows.map(|r| format!("{table} {:?}", r.unwrap())));
+        }
+        all
+    }
+
+    fn version(db: &Connection) -> i64 {
+        db.pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap()
+    }
+
+    fn ran(db: &Connection) -> Vec<i64> {
+        db.prepare("SELECT version FROM ran ORDER BY rowid")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn step(version: i64, run: fn(&Connection, bool) -> anyhow::Result<bool>) -> Migration {
+        Migration {
+            version,
+            name: "test",
+            run,
+        }
+    }
+
+    #[test]
+    fn the_chain_runs_the_steps_above_the_stored_version_in_order_and_rebuilds_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("aidb.db")).unwrap();
+        store
+            .append(&in_session("s1"), &Event::SessionStarted)
+            .unwrap();
+        // A row that no event makes, so that a rebuild removes it.
+        store
+            .db
+            .execute_batch(
+                "CREATE TABLE ran (version INTEGER);
+                 INSERT INTO session (id, project, started_at) VALUES ('stray', 'p', 'then');",
+            )
+            .unwrap();
+        let stray = |db: &Connection| {
+            db.query_row("SELECT count(*) FROM session WHERE id = 'stray'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        let steps = [
+            step(2, |tx, _| {
+                tx.execute("INSERT INTO ran VALUES (2)", [])?;
+                Ok(false)
+            }),
+            step(3, |tx, _| {
+                tx.execute("INSERT INTO ran VALUES (3)", [])?;
+                Ok(false)
+            }),
+            step(4, |tx, _| {
+                tx.execute("INSERT INTO ran VALUES (4)", [])?;
+                Ok(false)
+            }),
+            step(5, |tx, _| {
+                tx.execute("INSERT INTO ran VALUES (5)", [])?;
+                Ok(false)
+            }),
+        ];
+        let tx = write(&mut store.db).unwrap();
+        migrate(&tx, false, 3, &steps).unwrap();
+        assert_eq!(ran(&tx), [4, 5]);
+        assert_eq!(version(&tx), 5);
+        assert_eq!(stray(&tx), 1, "no step asked for a rebuild");
+
+        let asks = [
+            step(6, |_, _| Ok(true)),
+            step(7, |tx, _| {
+                tx.execute("INSERT INTO ran VALUES (7)", [])?;
+                Ok(false)
+            }),
+        ];
+        migrate(&tx, false, 5, &asks).unwrap();
+        assert_eq!(ran(&tx), [4, 5, 7]);
+        assert_eq!(version(&tx), 7);
+        assert_eq!(stray(&tx), 0, "a step asked for a rebuild");
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    // scenario: event-log/migration fails
+    #[test]
+    fn a_failing_step_changes_nothing_and_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("aidb.db")).unwrap();
+        store
+            .append(&in_session("s1"), &Event::SessionStarted)
+            .unwrap();
+        store.db.pragma_update(None, "user_version", 1).unwrap();
+        let before = state(&store.db);
+        let steps = [
+            step(2, |tx, _| {
+                tx.execute_batch("CREATE TABLE made (x); DELETE FROM session;")?;
+                Ok(true)
+            }),
+            Migration {
+                version: 3,
+                name: "broken",
+                run: |_, _| bail!("boom"),
+            },
+        ];
+        let tx = write(&mut store.db).unwrap();
+        let error = migrate(&tx, false, 1, &steps).unwrap_err();
+        drop(tx);
+        let message = error.to_string();
+        assert!(message.contains("migration 3 (broken)"), "{message}");
+        assert!(message.contains("left at version 1"), "{message}");
+        assert!(message.contains("report it"), "{message}");
+        assert_eq!(version(&store.db), 1);
+        assert_eq!(state(&store.db), before);
+        let made: i64 = store
+            .db
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'made'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(made, 0);
+    }
+
+    /// Adds sessions with summaries and other events.
+    fn record_sessions(store: &mut Store) {
+        let s1 = in_session("s1");
+        store.append(&s1, &Event::SessionStarted).unwrap();
+        let first = Event::SessionSummary {
+            summary: "First try".into(),
+        };
+        store.append(&s1, &first).unwrap();
+        let decision = Event::Decision {
+            title: "Use SQLite".into(),
+            reason: "Simple".into(),
+            topic: None,
+            replaces: None,
+        };
+        store.append(&s1, &decision).unwrap();
+        let ended = Event::SessionEnded {
+            summary: "Chose SQLite\nand more".into(),
+        };
+        store.append(&s1, &ended).unwrap();
+        let s2 = in_session("s2");
+        let other = Event::SessionSummary {
+            summary: "Other work".into(),
+        };
+        store.append(&s2, &other).unwrap();
+        let summary = String::new();
+        store.append(&s2, &Event::SessionEnded { summary }).unwrap();
+    }
+
+    /// Clears what the session events make and replays only them, as a migration step would.
+    fn replay_sessions(store: &mut Store) {
+        let in_repo = store.repo.is_some();
+        let steps = [step(6, |tx, in_repo| {
+            tx.execute_batch(
+                "DELETE FROM entry_text WHERE rowid IN
+                     (SELECT id FROM entry WHERE kind = 'session_summary');
+                 DELETE FROM entry WHERE kind = 'session_summary';
+                 DELETE FROM session;",
+            )?;
+            replay(tx, in_repo, Some(&SESSION_KINDS))?;
+            Ok(false)
+        })];
+        let tx = write(&mut store.db).unwrap();
+        migrate(&tx, in_repo, 5, &steps).unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn check_replay_equals_rebuild(store: &mut Store) {
+        store.rebuild().unwrap();
+        let rebuilt = state(&store.db);
+        assert!(
+            rebuilt
+                .iter()
+                .any(|row| row.contains("\"session_summary\""))
+        );
+        // As version 4 left it: no summaries among the entries.
+        store
+            .db
+            .execute_batch(
+                "DELETE FROM entry_text WHERE rowid IN
+                     (SELECT id FROM entry WHERE kind = 'session_summary');
+                 DELETE FROM entry WHERE kind = 'session_summary';
+                 UPDATE session SET summary = NULL;",
+            )
+            .unwrap();
+        assert_ne!(state(&store.db), rebuilt);
+        replay_sessions(store);
+        assert_eq!(state(&store.db), rebuilt);
+    }
+
+    #[test]
+    fn a_targeted_replay_gives_what_a_rebuild_gives() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("aidb.db")).unwrap();
+        record_sessions(&mut store);
+        check_replay_equals_rebuild(&mut store);
+    }
+
+    #[test]
+    fn a_targeted_replay_gives_what_a_rebuild_gives_in_a_repo_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        crate::shared::create(&checkout).unwrap();
+        let mut store = crate::shared::open(&dir.path().join("aidb.db"), &checkout).unwrap();
+        assert!(store.repo.is_some());
+        record_sessions(&mut store);
+        // As when git brings older events: the summary of the lower row is replayed last.
+        let find = |summary: &str| -> (i64, i64) {
+            store
+                .db
+                .query_row(
+                    "SELECT e.id, s.turn FROM event e JOIN stable_id s ON s.event = e.id
+                     WHERE json_extract(e.payload, '$.summary') = ?1",
+                    [summary],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        let chose = "Chose SQLite\nand more";
+        let mut found = [("First try", find("First try")), (chose, find(chose))];
+        found.sort_by_key(|(_, (row, _))| *row);
+        let [(last, (lower, a)), (_, (higher, b))] = found;
+        let (early, late) = (a.min(b), a.max(b));
+        store
+            .db
+            .execute_batch(&format!(
+                "UPDATE stable_id SET turn = -1 WHERE event = {lower};
+                 UPDATE stable_id SET turn = {early} WHERE event = {higher};
+                 UPDATE stable_id SET turn = {late} WHERE event = {lower};"
+            ))
+            .unwrap();
+        check_replay_equals_rebuild(&mut store);
+        let summary: String = store
+            .db
+            .query_row("SELECT summary FROM session WHERE id = 's1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(summary, last, "the summary that is replayed last wins");
+    }
+
+    #[test]
+    fn the_migrations_are_consecutive_and_end_at_the_schema_version() {
+        let versions: Vec<i64> = super::MIGRATIONS.iter().map(|m| m.version).collect();
+        assert_eq!(versions, (2..=super::SCHEMA_VERSION).collect::<Vec<_>>());
+    }
 }

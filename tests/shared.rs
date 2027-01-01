@@ -1,6 +1,7 @@
 //! A project that keeps its memory in the repository, in `.work/aidb/`.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher as _};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -334,6 +335,15 @@ const T1: &str = "2026-01-01T00:00:01Z";
 const T2: &str = "2026-01-01T00:00:02Z";
 const T3: &str = "2026-01-01T00:00:03Z";
 
+/// An event file and what `progress.content` holds for it under the name `a.jsonl`.
+const PINNED_LINE: &str = concat!(
+    r#"{"id":"a0000000","at":"2026-01-01T00:00:01Z","recorded_at":"2026-01-01T00:00:01Z","#,
+    r#""session":null,"commit":null,"paths":[],"event":{"kind":"decision","title":"Pinned","#,
+    r#""reason":"Why","topic":null,"replaces":null},"purged":false}"#,
+    "\n"
+);
+const PINNED_HASH: i64 = 5_898_151_477_682_957_301;
+
 /// A line of an event file.
 fn line(id: &str, recorded_at: &str, event: Value) -> Value {
     json!({ "id": id, "at": T1, "recorded_at": recorded_at, "session": null, "commit": null,
@@ -352,6 +362,95 @@ fn amend(target: &str, title: &str) -> Value {
 
 fn problem(title: &str) -> Value {
     json!({ "kind": "note", "note_type": "problem", "title": title, "body": "", "topic": null })
+}
+
+/// What `progress` keeps to know the event files again.
+fn hashes(local: &Connection) -> (i64, Option<i64>) {
+    local
+        .query_row("SELECT content, written FROM progress", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+}
+
+/// FNV-1a of 64 bits, written out here apart from aidb's own.
+fn fnv1a(bytes: &[u8]) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    hash.cast_signed()
+}
+
+/// The hash that aidb 0.6.0 and older stored.
+fn old_hash<T: Hash + ?Sized>(content: &T) -> i64 {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    hasher.finish().cast_signed()
+}
+
+#[test]
+fn the_hash_of_the_event_files_is_the_same_in_every_build() {
+    let repo = Repo::new(true);
+    std::fs::create_dir_all(repo.file("events")).unwrap();
+    std::fs::write(repo.file("events/a.jsonl"), PINNED_LINE).unwrap();
+    repo.run(&["overview"]);
+    let local = Connection::open(repo.file("local.db")).unwrap();
+    // FNV-1a of "a.jsonl", a 0, the length as 8 bytes with the lowest first, and the line.
+    assert_eq!(hashes(&local), (PINNED_HASH, None));
+}
+
+#[test]
+fn an_old_hash_of_the_same_files_is_replaced_without_copying_them() {
+    let repo = Repo::new(true);
+    repo.decide("Use SQLite");
+    let local = Connection::open(repo.file("local.db")).unwrap();
+    let new = hashes(&local);
+    let name = repo.only_file();
+    // What this checkout wrote last is known by FNV-1a of the file's bytes, in every build.
+    assert_eq!(new.1, Some(fnv1a(&repo.files()[&name])));
+    let store_old = || {
+        let files = repo.files();
+        local
+            .execute(
+                "UPDATE progress SET content = ?1, written = ?2",
+                [old_hash(&files), old_hash(&files[&name])],
+            )
+            .unwrap();
+    };
+    let titles = || column::<String>(&local, "SELECT title FROM decisions ORDER BY title");
+
+    store_old();
+    assert_ne!(hashes(&local), new);
+    // A copy or a rebuild would bring the title back.
+    local
+        .execute_batch("UPDATE entry SET title = 'Not copied' WHERE kind = 'decision'")
+        .unwrap();
+    repo.run(&["overview"]);
+    assert_eq!(hashes(&local), new);
+    assert_eq!(titles(), ["Not copied"]);
+    // The file that this checkout made is still the one that it adds to.
+    store_old();
+    repo.decide("Use WAL");
+    assert_eq!(repo.only_file(), name);
+    assert_eq!(titles(), ["Not copied", "Use WAL"]);
+
+    // Git brings events.
+    store_old();
+    let brought = line("b0000000", T1, decision("From a branch", None));
+    repo.put("2026-01-01-other", &[brought]);
+    repo.run(&["overview"]);
+    assert_eq!(titles(), ["From a branch", "Use SQLite", "Use WAL"]);
+
+    // Git removes them again.
+    let other = repo.file("events/2026-01-01-other.jsonl");
+    let there = repo.files();
+    local
+        .execute("UPDATE progress SET content = ?1", [old_hash(&there)])
+        .unwrap();
+    std::fs::remove_file(other).unwrap();
+    repo.run(&["overview"]);
+    assert_eq!(titles(), ["Use SQLite", "Use WAL"]);
 }
 
 // scenario: gps-activity/steps stored before

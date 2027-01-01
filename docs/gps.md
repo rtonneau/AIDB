@@ -203,6 +203,8 @@ The overview lists the sessions that have no step saying that they are finished,
 
 ## Upgrading
 
+Upgrades after aidb 0.6.0 (database version 5) migrate the database in place, the per-user one and `local.db` alike. On first use, aidb runs the steps above the version of the database and changes only the state that differs. When a step fails, nothing is changed, the database keeps its version and the error names the step. The per-user database is still copied first, as below. See [Adding a migration](migrations.md).
+
 ### The per-user database
 
 The first use of this version copies your per-user database before it upgrades it, because an older aidb refuses the upgraded one. The copy is next to it (`aidb path` shows where) and is named after the old schema version: `aidb.db.v3.bak` when you come from aidb 0.4.0. To go back, close your sessions, delete `aidb.db`, `aidb.db-wal` and `aidb.db-shm`, and rename the copy to `aidb.db`. What was recorded since is then lost.
