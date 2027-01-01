@@ -109,10 +109,34 @@
         "ticket": "02-stable-content-hash",
         "commit": "819c34a"
       }
+    },
+    {
+      "at": "2027-01-01T15:57:13.530Z",
+      "event": "ticket_started",
+      "phase": "ship",
+      "files": [
+        "02-plan/tickets/03-fixture-databases.md",
+        "03-implement/03-fixture-databases/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-fixture-databases"
+      }
+    },
+    {
+      "at": "2027-01-01T16:06:36.555Z",
+      "event": "ticket_done",
+      "phase": "finish-pending",
+      "files": [
+        "03-implement/03-fixture-databases/commit-log.md"
+      ],
+      "detail": {
+        "ticket": "03-fixture-databases",
+        "commit": "2059df5"
+      }
     }
   ],
   "start_commit": "a5f47fa056c6009d49070b252081b0529eba8827",
-  "current_phase": "ship",
+  "current_phase": "finish-pending",
   "git": {
     "branch": "feat/schema-migrations",
     "base_branch": "main",
