@@ -109,9 +109,9 @@ Branches only add event files, so `git merge`, `git rebase` and squash merges ke
 
 A purge and a compaction change committed files, so they can conflict:
 
-- **Two branches purged different events in one file.** Git reports a conflict in that file. Keep the purged version of each line, the one with `[purged]`, and remove the conflict markers. aidb refuses to read the file until you do, and names the line.
+- **Two branches purged different events in one file.** Git reports a conflict in that file only when the purged lines are next to each other; otherwise it merges both purges without one. On a conflict, keep the purged version of each line, the one with `[purged]`, and remove the conflict markers. aidb refuses to read the file until you do, and names the line.
 - **A branch purged an event in a file that was compacted.** Git reports a conflict in the file that was removed, or in the compacted one. Keep the purged text: keep the file that the branch purged (`git add <file>`), or the purged lines of the compacted file. Do not just take the side without the purge, because the text would come back. An event that is then in two files counts once, the purged copy wins, and the next use removes its text from the other files. Commit what that changes.
-- **Two clones compacted.** Git reports a rename conflict. Keep both new files: events count once.
+- **Two clones compacted.** Git reports a rename conflict when it sees both compacted files as renames of the same old file; otherwise it merges without one and keeps both. On a conflict, keep both new files. Events count once either way.
 
 ### Compact
 
