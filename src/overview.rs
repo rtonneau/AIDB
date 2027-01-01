@@ -13,6 +13,10 @@ use crate::store::Store;
 pub const MAX_CHARS: usize = 4_000;
 pub(crate) const MAX_TITLE: usize = 100;
 const MAX_PERIODS: usize = 8;
+const MAX_RECENT: usize = 3;
+const MAX_RECENT_LINE: usize = 250;
+/// How many of the newest sessions are looked at for the recent ones.
+const MAX_SCANNED: usize = 50;
 const MAX_SESSIONS: usize = 5;
 const MAX_LATEST: usize = 8;
 const MAX_REPLACED: usize = 5;
@@ -32,6 +36,8 @@ pub struct Overview {
     /// Months when the history is within one year, otherwise years. Newest first.
     pub periods: Vec<Period>,
     pub last_session: Option<LastSession>,
+    /// The latest sessions that have a summary or did something, the newest first.
+    pub recent_sessions: Vec<RecentSession>,
     /// The gps sessions that are not finished, the one with the newest step first.
     pub gps_sessions: Vec<GpsSession>,
     pub latest: Vec<Latest>,
@@ -65,6 +71,16 @@ pub struct Period {
 pub struct LastSession {
     pub at: String,
     pub summary: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecentSession {
+    pub session: String,
+    /// When it ended, or started when it has not.
+    pub at: String,
+    pub summary: Option<String>,
+    /// The digest's text.
+    pub digest: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -152,12 +168,15 @@ impl Store {
         writeln!(top, "Events per {label}: {}", parts.join(", "))?;
         top.extend(specs);
 
-        let summary: Vec<_> = self
-            .last_session(project)?
+        let recent: Vec<_> = self
+            .recent_sessions(project)?
             .iter()
-            .map(|s| format!("{}: {}", day(&s.at), clip(&s.summary, 400)))
+            .map(|s| {
+                let text = s.summary.as_deref().unwrap_or(&s.digest);
+                format!("- {}: {}", day(&s.at), clip(text, MAX_RECENT_LINE))
+            })
             .collect();
-        section(&mut top, "Last session", &summary);
+        section(&mut top, "Recent sessions", &recent);
 
         let sessions = self.gps_sessions(project)?;
         let lines = sessions
@@ -238,6 +257,7 @@ impl Store {
             specs: self.spec_counts(project)?,
             periods,
             last_session: self.last_session(project)?,
+            recent_sessions: self.recent_sessions(project)?,
             gps_sessions: self.gps_sessions(project)?,
             latest: self.latest(project)?,
             decisions_in_force: self.in_force(project)?,
@@ -309,6 +329,42 @@ impl Store {
             },
         )?;
         Ok(sessions.into_iter().next())
+    }
+
+    /// The latest sessions that have a summary or did something. A session that has just
+    /// started, such as the one reading the overview, has neither and is left out.
+    fn recent_sessions(&self, project: &str) -> Result<Vec<RecentSession>> {
+        // shortcut: only the newest sessions are looked at, so recent ones with nothing to
+        // show can hide older ones; raise the limit if that happens in practice.
+        let sessions = self.rows(
+            "SELECT id, coalesce(ended_at, started_at) AS at, summary FROM session
+             WHERE project = ?1 ORDER BY at DESC, started_at DESC, id LIMIT ?2",
+            params![project, MAX_SCANNED as i64],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )?;
+        let mut recent = Vec::new();
+        for (session, at, summary) in sessions {
+            let digest = self.digest(&session)?;
+            if summary.is_none() && digest.is_empty() {
+                continue;
+            }
+            recent.push(RecentSession {
+                digest: digest.text(),
+                session,
+                at,
+                summary,
+            });
+            if recent.len() == MAX_RECENT {
+                break;
+            }
+        }
+        Ok(recent)
     }
 
     /// Sessions that no step says are finished.
@@ -431,7 +487,7 @@ impl Store {
         )?)
     }
 
-    fn rows<T>(
+    pub(crate) fn rows<T>(
         &self,
         sql: &str,
         params: impl Params,

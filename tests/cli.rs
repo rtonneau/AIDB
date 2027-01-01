@@ -1000,7 +1000,7 @@ fn a_full_overview_reads_like_this() {
     assert_eq!(
         shown.replace(&found[..7], "MONTH"),
         "# github.com/o/app\n3 events, DAY to DAY\nEvents per month: MONTH: 3\n\n\
-         ## Last session\nDAY: Set up storage\n\n\
+         ## Recent sessions\n- DAY: Set up storage\n\n\
          ## Latest\n- DAY note: Slow start\n- DAY decision: Use SQLite\n\
          - DAY decision: Use Postgres\n\n\
          ## Decisions in force (1)\n- #2 Use SQLite\n\n\
@@ -1029,6 +1029,7 @@ fn overview_prints_json_with_complete_lists() {
         "decisionsInForce",
         "notInForce",
         "open",
+        "recentSessions",
     ] {
         assert_eq!(none[list], json!([]), "{list}");
     }
@@ -1046,12 +1047,16 @@ fn overview_prints_json_with_complete_lists() {
         let id = (2 + 2 * n).to_string();
         cli.run(&["record", "withdraw", &id, "--reason", "Gone"]);
     }
-    for n in 0..8 {
+    for n in 0..7 {
         cli.run(&["record", "problem", &format!("Problem {n}")]);
     }
+    // In a session without a summary, which ended before the one with it was recorded. It
+    // opened a problem, so it has a digest: one that did nothing would be left out.
+    cli.run(&["record", "problem", "Problem 7", "--session", "quiet"]);
     cli.run(&[
         "record", "decision", &long, "--reason", "Why", "--topic", "db",
     ]);
+    cli.run(&["record", "session-end", "--session", "quiet"]);
     cli.run(&["record", "summary", &summary, "--session", "s"]);
 
     let data = json_of(&cli, &["overview", "--json"]);
@@ -1061,6 +1066,14 @@ fn overview_prints_json_with_complete_lists() {
     assert_eq!(data["events"]["last"].as_str().unwrap().len(), 20);
     assert_eq!(data["periods"][0]["events"], 17);
     assert_eq!(data["lastSession"]["summary"], summary);
+    let recent = data["recentSessions"].as_array().unwrap();
+    let of = |session: &str| recent.iter().find(|s| s["session"] == session).unwrap();
+    assert_eq!(recent.len(), 2);
+    assert_eq!(of("s")["summary"], summary, "complete");
+    assert_eq!(of("s")["at"], data["lastSession"]["at"]);
+    assert_eq!(of("quiet")["summary"], Value::Null);
+    assert_eq!(of("quiet")["digest"], "opened problem: Problem 7");
+    assert_eq!(of("quiet")["at"].as_str().unwrap().len(), 20);
     assert_eq!(data["latest"].as_array().unwrap().len(), 8);
     assert_eq!(data["latest"][0]["title"], long);
     assert_eq!(data["decisionsInForce"][0]["title"], long);

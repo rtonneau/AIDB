@@ -69,7 +69,7 @@ Each entry:
 The sections of the text overview, with nothing left out or shortened. Text in every field is complete, and every time is UTC.
 
 ```json
-{"schemaVersion":2,"project":"github.com/owner/repo","events":{"count":2,"first":"2026-01-30T08:00:00Z","last":"2026-01-31T09:30:00Z"},"specs":{"capabilities":1,"requirements":3},"periods":[{"period":"2026-01","events":2}],"lastSession":{"at":"2026-01-31T10:00:00Z","summary":"Set up storage"},"gpsSessions":[{"session":"2026-01-31__dark-mode","phase":"ship","at":"2026-01-31T09:45:00Z"}],"latest":[{"id":"2","at":"2026-01-31T09:30:00Z","kind":"decision","title":"Use SQLite"}],"decisionsInForce":[{"id":"2","at":"2026-01-31T09:30:00Z","title":"Use SQLite","topic":"storage"}],"notInForce":[],"open":[]}
+{"schemaVersion":2,"project":"github.com/owner/repo","events":{"count":2,"first":"2026-01-30T08:00:00Z","last":"2026-01-31T09:30:00Z"},"specs":{"capabilities":1,"requirements":3},"periods":[{"period":"2026-01","events":2}],"lastSession":{"at":"2026-01-31T10:00:00Z","summary":"Set up storage"},"recentSessions":[{"session":"6f1c","at":"2026-01-31T10:00:00Z","summary":"Set up storage","digest":"1 commit; decided: Use SQLite"}],"gpsSessions":[{"session":"2026-01-31__dark-mode","phase":"ship","at":"2026-01-31T09:45:00Z"}],"latest":[{"id":"2","at":"2026-01-31T09:30:00Z","kind":"decision","title":"Use SQLite"}],"decisionsInForce":[{"id":"2","at":"2026-01-31T09:30:00Z","title":"Use SQLite","topic":"storage"}],"notInForce":[],"open":[]}
 ```
 
 | Field | Meaning |
@@ -79,6 +79,7 @@ The sections of the text overview, with nothing left out or shortened. Text in e
 | `specs` | `{capabilities, requirements}`, the numbers in force of the [living specs](gps.md#living-specs), or `null` when no requirement is in force. Requirements are in none of the other fields |
 | `periods` | `{period, events}` for every month when the history is within one year, otherwise every year. Newest first |
 | `lastSession` | `{at, summary}` of the latest session with a summary, or `null` |
+| `recentSessions` | the 3 latest sessions: `{session, at, summary, digest}`. `at` is when it ended, or started when it has not. `summary` is `null` when none was recorded. `digest` is one line on the commits made while it ran (until now while it is open) and the decisions, notes, corrections and [gps](gps.md) steps recorded in it, or `no recorded activity`. It is worked out when asked and never stored. The text overview shows the summary, or else the digest, cut at 250 characters |
 | `gpsSessions` | every unfinished gps session: `{session, phase, at}`, with the phase and time of its latest step. The text overview lists up to 5 |
 | `latest` | the 8 newest entries: `{id, at, kind, title}`. Steps of gps tickets are left out |
 | `decisionsInForce` | every decision in force: `{id, at, title, topic}` |

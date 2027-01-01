@@ -1,3 +1,4 @@
+pub mod digest;
 pub mod event;
 pub mod gps;
 pub mod hook;
