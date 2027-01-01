@@ -8,7 +8,7 @@ Let Claude Code record and search during a session over MCP.
 
 ### Requirement: Tool set
 
-The MCP server SHALL offer record, correct, recall and overview for the project Claude Code was started in.
+The MCP server SHALL offer record, correct, recall, overview and recap for the project Claude Code was started in.
 
 #### Scenario: replace without the newer number
 
